@@ -26,7 +26,7 @@ namespace System.Runtime.CompilerServices
         // order without decoding a value or creating a frame. For a first frame suspended at a void await,
         // deliverVoidOutcome chooses between delivering the awaited task's outcome (true) and letting the frame
         // read its result from a host-rebound awaiter (false).
-        internal static int GetCheckpointContractVersion() => 2;
+        internal static int GetCheckpointContractVersion() => 3;
 
         [System.Diagnostics.CodeAnalysis.DynamicDependency("_freeCount", typeof(Dictionary<,>))]
         [System.Diagnostics.CodeAnalysis.DynamicDependency("_freeCount", typeof(HashSet<>))]
@@ -46,12 +46,16 @@ namespace System.Runtime.CompilerServices
 
         // The capture host classifies non-culture values. A previously restored field can cross another wait
         // before its holder is initialized, so visit its name independently of the ordinary value map.
-        internal static (string Culture, string UICulture) GetCheckpointContextValues(ExecutionContext? context,
+        internal static (string Culture, string UICulture, bool FlowSuppressed) GetCheckpointContextValues(ExecutionContext? context,
             Action<object, object?> visitValue, Action<FieldInfo, bool> visitField)
         {
             ArgumentNullException.ThrowIfNull(visitValue);
             ArgumentNullException.ThrowIfNull(visitField);
-            return (context ?? ExecutionContext.Default).VisitCheckpointContext(visitValue, visitField);
+            if (ReferenceEquals(context, ExecutionContext.DefaultFlowSuppressed))
+                return (string.Empty, string.Empty, true);
+
+            var (culture, uiCulture) = (context ?? ExecutionContext.Default).VisitCheckpointContext(visitValue, visitField);
+            return (culture, uiCulture, false);
         }
 
         [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2026",
@@ -115,13 +119,19 @@ namespace System.Runtime.CompilerServices
         // The caller provides field metadata from the stored program's resolver and shares one failure
         // source across every context of this restore. A notification never invokes host continuations inline.
         internal static ExecutionContext AttachCheckpointContextValues(ExecutionContext? context, FieldInfo[] nullFields,
-            FieldInfo[] droppedFields, TaskCompletionSource<Exception> notificationFailure)
+            FieldInfo[] droppedFields, TaskCompletionSource<Exception> notificationFailure, bool flowSuppressed)
         {
             ArgumentNullException.ThrowIfNull(nullFields);
             ArgumentNullException.ThrowIfNull(droppedFields);
             ArgumentNullException.ThrowIfNull(notificationFailure);
             if ((notificationFailure.Task.CreationOptions & TaskCreationOptions.RunContinuationsAsynchronously) == 0)
                 throw new ArgumentException("Checkpoint notification continuations must run asynchronously.", nameof(notificationFailure));
+            if (flowSuppressed)
+            {
+                if (context != null || nullFields.Length != 0 || droppedFields.Length != 0)
+                    throw new ArgumentException("A suppressed frame inherits the resumer's context.");
+                return ExecutionContext.DefaultFlowSuppressed;
+            }
             return (context ?? ExecutionContext.Default).WithCheckpointFields(nullFields, droppedFields, notificationFailure);
         }
 

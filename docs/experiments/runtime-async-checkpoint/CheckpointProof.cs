@@ -46,8 +46,8 @@ public static partial class CheckpointProof
                 Produce(args[1]);
             else if (args[0] is "restore" or "config")
                 Resume(args[1], args[0] == "config");
-            else if (args[0] == "context-produce") ProduceExecutionContext(args[1]);
-            else if (args[0] is "context-restore" or "context-notification") RestoreExecutionContext(args[1], args[0] == "context-notification");
+            else if (args[0] == "context-produce") ContextProof.ProduceExecutionContext(args[1]);
+            else if (args[0] is "context-restore" or "context-notification") ContextProof.RestoreExecutionContext(args[1], args[0] == "context-notification");
             else if (args[0] == "metadata-initializer-produce") ProduceMetadataInitializer(args[1]);
             else if (args[0] == "metadata-initializer-restore") RestoreMetadataInitializer(args[1]);
             else if (args[0].StartsWith("statics-", StringComparison.Ordinal))

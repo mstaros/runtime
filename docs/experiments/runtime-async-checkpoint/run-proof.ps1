@@ -41,13 +41,13 @@ $dotnet = Join-Path $runtime ".dotnet\dotnet.exe"
 $sdk = (Get-Content -LiteralPath (Join-Path $runtime "global.json") -Raw | ConvertFrom-Json).sdk.version
 $csc = Join-Path $runtime ".dotnet\sdk\$sdk\Roslyn\bincore\csc.dll"
 $worker = Join-Path $output "CheckpointProof.dll"
-$compile = @("/nostdlib+", "/target:exe", "/langversion:preview", "/features:runtime-async=on", "/nullable:enable", "/optimize+", ('/out:"' + $worker + '"'))
+$compileOptions = @("/nostdlib+", "/target:exe", "/langversion:preview", "/features:runtime-async=on", "/nullable:enable", "/optimize+", ('/out:"' + $worker + '"'))
 foreach ($name in @("System.Private.CoreLib", "System.Runtime", "System.Console", "System.Linq",
     "System.Reflection.Emit", "System.Reflection.Emit.Lightweight", "System.Reflection.Primitives",
     "System.Threading", "System.Threading.Tasks", "System.Collections", "System.Runtime.Extensions", "System.IO.FileSystem")) {
-    $compile += '/reference:"' + (Join-Path $coreRoot ($name + ".dll")) + '"'
+    $compileOptions += '/reference:"' + (Join-Path $coreRoot ($name + ".dll")) + '"'
 }
-$compile += '"' + (Join-Path $PSScriptRoot "CheckpointProof.cs") + '"'
+$compile = $compileOptions + ('"' + (Join-Path $PSScriptRoot "CheckpointProof.cs") + '"')
 $compile += '"' + (Join-Path $PSScriptRoot "CheckpointProof.ExecutionContext.cs") + '"'
 $rsp = Join-Path $output "compile.rsp"
 [IO.File]::WriteAllLines($rsp, $compile)
@@ -305,7 +305,7 @@ if ($negative.ExitCode -eq 0 -or -not ((Get-Content -LiteralPath $negativeErr -R
 $env:CHECKPOINT_PROOF_RUNTIME_SHA256 = $fingerprint
 # Existing process-isolated continuation/GC regression, with metadata off and on.
 $regression = Join-Path $output "DynamicMethodContinuationConcurrency.dll"
-$regressionArgs = @($compile[0..($compile.Count - 2)] | Where-Object { $_ -notlike '/out:*' -and $_ -notlike '/features:*' })
+$regressionArgs = @($compileOptions | Where-Object { $_ -notlike '/out:*' -and $_ -notlike '/features:*' })
 $regressionArgs += '/out:"' + $regression + '"'
 $regressionArgs += '"' + (Join-Path $repo "src\tests\async\reflection\dynamicmethod-continuation-concurrency.cs") + '"'
 $regressionRsp = Join-Path $output "regression.rsp"
