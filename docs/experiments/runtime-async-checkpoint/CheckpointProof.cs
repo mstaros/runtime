@@ -14,6 +14,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Threading.Tasks.Sources;
 
+[assembly: System.Runtime.Versioning.SupportedOSPlatform("windows")]
+
 // The emitted workers and the metadata initializer fixture suspend with runtime-async IL.
 public static partial class CheckpointProof
 {

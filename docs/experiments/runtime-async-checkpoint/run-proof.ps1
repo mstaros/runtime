@@ -41,18 +41,14 @@ $dotnet = Join-Path $runtime ".dotnet\dotnet.exe"
 $sdk = (Get-Content -LiteralPath (Join-Path $runtime "global.json") -Raw | ConvertFrom-Json).sdk.version
 $csc = Join-Path $runtime ".dotnet\sdk\$sdk\Roslyn\bincore\csc.dll"
 $worker = Join-Path $output "CheckpointProof.dll"
-$compileOptions = @("/nostdlib+", "/target:exe", "/langversion:preview", "/features:runtime-async=on", "/nullable:enable", "/optimize+", ('/out:"' + $worker + '"'))
-foreach ($name in @("System.Private.CoreLib", "System.Runtime", "System.Console", "System.Linq",
-    "System.Reflection.Emit", "System.Reflection.Emit.Lightweight", "System.Reflection.Primitives",
-    "System.Threading", "System.Threading.Tasks", "System.Collections", "System.Runtime.Extensions", "System.IO.FileSystem")) {
-    $compileOptions += '/reference:"' + (Join-Path $coreRoot ($name + ".dll")) + '"'
+$proofProject = Join-Path $PSScriptRoot "CheckpointProof.csproj"
+Push-Location $runtime
+try {
+    & $dotnet build $proofProject -c Release --nologo -o $output "-p:CheckpointCoreRoot=$coreRoot"
+    if ($LASTEXITCODE -ne 0) { throw "Proof compilation failed: $LASTEXITCODE" }
+} finally {
+    Pop-Location
 }
-$compile = $compileOptions + ('"' + (Join-Path $PSScriptRoot "CheckpointProof.cs") + '"')
-$compile += '"' + (Join-Path $PSScriptRoot "CheckpointProof.ExecutionContext.cs") + '"'
-$rsp = Join-Path $output "compile.rsp"
-[IO.File]::WriteAllLines($rsp, $compile)
-& $dotnet exec $csc /noconfig ("@" + $rsp)
-if ($LASTEXITCODE -ne 0) { throw "Proof compilation failed: $LASTEXITCODE" }
 
 $binaries = @("corerun.exe", "coreclr.dll", "clrjit.dll", "System.Private.CoreLib.dll") | ForEach-Object {
     [ordered]@{ name = $_; sha256 = (Get-FileHash -LiteralPath (Join-Path $coreRoot $_) -Algorithm SHA256).Hash }
@@ -305,8 +301,12 @@ if ($negative.ExitCode -eq 0 -or -not ((Get-Content -LiteralPath $negativeErr -R
 $env:CHECKPOINT_PROOF_RUNTIME_SHA256 = $fingerprint
 # Existing process-isolated continuation/GC regression, with metadata off and on.
 $regression = Join-Path $output "DynamicMethodContinuationConcurrency.dll"
-$regressionArgs = @($compileOptions | Where-Object { $_ -notlike '/out:*' -and $_ -notlike '/features:*' })
-$regressionArgs += '/out:"' + $regression + '"'
+$regressionArgs = @("/nostdlib+", "/target:exe", "/langversion:preview", "/nullable:enable", "/optimize+", ('/out:"' + $regression + '"'))
+foreach ($name in @("System.Private.CoreLib", "System.Runtime", "System.Console", "System.Linq",
+    "System.Reflection.Emit", "System.Reflection.Emit.Lightweight", "System.Reflection.Primitives",
+    "System.Threading", "System.Threading.Tasks", "System.Collections", "System.Runtime.Extensions", "System.IO.FileSystem")) {
+    $regressionArgs += '/reference:"' + (Join-Path $coreRoot ($name + ".dll")) + '"'
+}
 $regressionArgs += '"' + (Join-Path $repo "src\tests\async\reflection\dynamicmethod-continuation-concurrency.cs") + '"'
 $regressionRsp = Join-Path $output "regression.rsp"
 [IO.File]::WriteAllLines($regressionRsp, $regressionArgs)
