@@ -58,6 +58,8 @@ namespace System.Runtime.CompilerServices
             Justification = "Exact-build checkpoints scan loaded, untrimmed program assemblies.")]
         [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2070",
             Justification = "Exact-build checkpoints require the declaring type's retained field metadata.")]
+        [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2065",
+            Justification = "The runtime inspects static fields on loaded, untrimmed exact-build program types.")]
         internal static unsafe FieldInfo? FindCheckpointAsyncLocalField(object local)
         {
             ArgumentNullException.ThrowIfNull(local);
