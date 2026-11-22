@@ -28,6 +28,22 @@ namespace System.Runtime.CompilerServices
         // read its result from a host-rebound awaiter (false).
         internal static int GetCheckpointContractVersion() => 2;
 
+        [System.Diagnostics.CodeAnalysis.DynamicDependency("_freeCount", typeof(Dictionary<,>))]
+        [System.Diagnostics.CodeAnalysis.DynamicDependency("_freeCount", typeof(HashSet<>))]
+        [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2075",
+            Justification = "The exact hash collection types are checked and their free-count fields are preserved.")]
+        internal static int GetCheckpointHashFreeCount(object collection)
+        {
+            ArgumentNullException.ThrowIfNull(collection);
+            Type type = collection.GetType();
+            Type? definition = type.IsConstructedGenericType ? type.GetGenericTypeDefinition() : null;
+            if (definition != typeof(Dictionary<,>) && definition != typeof(HashSet<>))
+                throw new ArgumentException("Expected a Dictionary or HashSet instance.", nameof(collection));
+
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+            return (int)type.GetField("_freeCount", flags)!.GetValue(collection)!;
+        }
+
         // The capture host classifies non-culture values. A previously restored field can cross another wait
         // before its holder is initialized, so visit its name independently of the ordinary value map.
         internal static (string Culture, string UICulture) GetCheckpointContextValues(ExecutionContext? context,
