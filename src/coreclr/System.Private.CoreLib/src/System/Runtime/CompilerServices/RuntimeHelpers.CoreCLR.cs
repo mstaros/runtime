@@ -1130,6 +1130,7 @@ namespace System.Runtime.CompilerServices
         private const uint enum_flag_CanCompareBitsOrUseFastGetHashCode = 0x0004;     // Is any field type or sub field type overridden Equals or GetHashCode
 
         private const uint enum_flag_Initialized                = 0x0001;
+        private const uint enum_flag_IsStaticDataAllocated    = 0x0200;
         private const uint enum_flag_HasCheckedStreamOverride   = 0x0400;
         private const uint enum_flag_StreamOverriddenRead       = 0x0800;
         private const uint enum_flag_StreamOverriddenWrite      = 0x1000;
@@ -1174,6 +1175,10 @@ namespace System.Runtime.CompilerServices
                 return *(RuntimeType*)Unsafe.AsPointer(ref ExposedClassObjectRaw);
             }
         }
+
+        // Static fields can already hold references while the type initializer is executing.
+        internal bool HasCheckpointStaticStorage =>
+            (Volatile.Read(ref Flags) & (enum_flag_Initialized | enum_flag_IsStaticDataAllocated)) != 0;
 
         public bool IsClassInited => (Volatile.Read(ref Flags) & enum_flag_Initialized) != 0;
 

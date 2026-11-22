@@ -26,7 +26,86 @@ namespace System.Runtime.CompilerServices
         // order without decoding a value or creating a frame. For a first frame suspended at a void await,
         // deliverVoidOutcome chooses between delivering the awaited task's outcome (true) and letting the frame
         // read its result from a host-rebound awaiter (false).
-        internal static int GetCheckpointContractVersion() => 1;
+        internal static int GetCheckpointContractVersion() => 2;
+
+        // The capture host classifies non-culture values. A previously restored field can cross another wait
+        // before its holder is initialized, so visit its name independently of the ordinary value map.
+        internal static (string Culture, string UICulture) GetCheckpointContextValues(ExecutionContext? context,
+            Action<object, object?> visitValue, Action<FieldInfo, bool> visitField)
+        {
+            ArgumentNullException.ThrowIfNull(visitValue);
+            ArgumentNullException.ThrowIfNull(visitField);
+            return (context ?? ExecutionContext.Default).VisitCheckpointContext(visitValue, visitField);
+        }
+
+        [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2026",
+            Justification = "Exact-build checkpoints scan loaded, untrimmed program assemblies.")]
+        [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2070",
+            Justification = "Exact-build checkpoints require the declaring type's retained field metadata.")]
+        internal static unsafe FieldInfo? FindCheckpointAsyncLocalField(object local)
+        {
+            ArgumentNullException.ThrowIfNull(local);
+            if (local is not IAsyncLocal)
+                throw new ArgumentException("Expected an AsyncLocal instance.", nameof(local));
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.DeclaredOnly | BindingFlags.Public | BindingFlags.NonPublic;
+            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                Type?[] types;
+                try { types = assembly.GetTypes(); }
+                catch (ReflectionTypeLoadException ex) { types = ex.Types; }
+                foreach (Type? type in types)
+                {
+                    if (type is not RuntimeType owner || owner.IsGenericType)
+                        continue;
+                    TypeHandle handle = owner.GetNativeTypeHandle();
+                    bool hasStorage = !handle.IsTypeDesc && handle.AsMethodTable()->AuxiliaryData->HasCheckpointStaticStorage;
+                    GC.KeepAlive(owner);
+                    if (!hasStorage)
+                        continue;
+                    foreach (FieldInfo field in owner.GetFields(flags))
+                    {
+                        if (IsCheckpointAsyncLocalField(field) && field.FieldType.IsInstanceOfType(local) &&
+                            ReferenceEquals(ReadCheckpointStaticReference(field), local))
+                            return field;
+                    }
+                }
+            }
+            return null;
+        }
+
+        internal static bool IsCheckpointAsyncLocalField(FieldInfo? field)
+        {
+            if (field is not RtFieldInfo || !field.IsStatic || field.IsLiteral ||
+                field.DeclaringType is not { IsGenericType: false } || field.IsDefined(typeof(ThreadStaticAttribute), inherit: false))
+                return false;
+            Type type = field.FieldType;
+            return type == typeof(object) || type == typeof(IAsyncLocal) ||
+                (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(AsyncLocal<>));
+        }
+
+        internal static object? ReadCheckpointStaticReference(FieldInfo field)
+        {
+            object? value = null;
+            GetCheckpointStaticReference(((RtFieldInfo)field).GetFieldDesc(), ObjectHandleOnStack.Create(ref value));
+            GC.KeepAlive(field);
+            return value;
+        }
+
+        [LibraryImport(RuntimeHelpers.QCall, EntryPoint = "AsyncHelpers_GetCheckpointStaticReference")]
+        private static partial void GetCheckpointStaticReference(IntPtr field, ObjectHandleOnStack result);
+
+        // The caller provides field metadata from the stored program's resolver and shares one failure
+        // source across every context of this restore. A notification never invokes host continuations inline.
+        internal static ExecutionContext AttachCheckpointContextValues(ExecutionContext? context, FieldInfo[] nullFields,
+            FieldInfo[] droppedFields, TaskCompletionSource<Exception> notificationFailure)
+        {
+            ArgumentNullException.ThrowIfNull(nullFields);
+            ArgumentNullException.ThrowIfNull(droppedFields);
+            ArgumentNullException.ThrowIfNull(notificationFailure);
+            if ((notificationFailure.Task.CreationOptions & TaskCreationOptions.RunContinuationsAsynchronously) == 0)
+                throw new ArgumentException("Checkpoint notification continuations must run asynchronously.", nameof(notificationFailure));
+            return (context ?? ExecutionContext.Default).WithCheckpointFields(nullFields, droppedFields, notificationFailure);
+        }
 
         internal static object[][] CaptureCheckpoint<T>(
             Task<T> task, MethodInfo[] methods, Func<object, object> encodeBinding, Action<int[]>? validateSlots)
@@ -443,6 +522,8 @@ namespace System.Runtime.CompilerServices
                 out MethodInfo[] frameMethods, out RuntimeAsyncTaskContinuation? outcome);
             Continuation? first = null;
             Continuation? last = null;
+            TaskCompletionSource<Exception>? notificationFailure = null;
+            var frameContexts = new (Continuation Frame, ExecutionContext? Context, int Offset)[records.Length];
             for (int f = 0; f < records.Length; f++)
             {
                 object[] record = records[f];
@@ -515,8 +596,18 @@ namespace System.Runtime.CompilerServices
                 }
                 ExecutionContext? context = null;
                 if (host && record[4] != null)
+                {
                     context = decodeBinding!(record[4]) as ExecutionContext
                         ?? throw new NotSupportedException("Host did not restore an execution context.");
+                    if (context.m_checkpointNotificationFailure is { } failure)
+                    {
+                        if (notificationFailure != null && !ReferenceEquals(notificationFailure, failure))
+                            throw new NotSupportedException("Restored frame contexts must belong to the same run.");
+                        notificationFailure = failure;
+                    }
+                    if (context.IsDefault)
+                        context = null;
+                }
 
                 var current = (Continuation)RuntimeTypeHandle.InternalAllocNoChecks((MethodTable*)type);
                 current.State = state;
@@ -535,6 +626,7 @@ namespace System.Runtime.CompilerServices
                     Unsafe.As<byte, ExecutionContext?>(ref Unsafe.Add(ref data, contextOffset)) = context;
                 else if (context != null)
                     throw new NotSupportedException("Unexpected execution context.");
+                frameContexts[f] = (current, context, contextOffset);
                 for (int i = 0; i < values.Length; i++)
                 {
                     ref byte slot = ref Unsafe.Add(ref data, schema[CheckpointHeaderSize + i * CheckpointSlotSize]);
@@ -561,13 +653,7 @@ namespace System.Runtime.CompilerServices
 
             // A direct resume bypasses the metadata method prologue. Restore the CLR entry invariant
             // for precise-init types after all frame checks, before running any resumed instructions.
-            for (int f = frameMethods.Length - 1; f >= 0; f--)
-            {
-                MethodInfo method = frameMethods[f];
-                if (method.DeclaringType is { } owner && (method.IsStatic || owner.IsValueType) &&
-                    (owner.Attributes & TypeAttributes.BeforeFieldInit) == 0)
-                    InitializeCheckpointType(owner);
-            }
+            InitializeCheckpointFrameTypes(frameMethods, frameContexts, notificationFailure);
             observeFrame?.Invoke(first!);
             Continuation root = first!;
             if (outcome != null)
@@ -577,6 +663,8 @@ namespace System.Runtime.CompilerServices
             }
             var task = new RuntimeAsyncTask<T>();
             task.CheckpointProofState = root;
+            if (notificationFailure != null)
+                task.ObserveCheckpointNotifications(notificationFailure.Task);
             // A direct script-frame restore also has to honor its scheduling constraint.
             if ((first!.Flags & ContinuationFlags.ContinueOnThreadPool) != 0 &&
                 (SynchronizationContext.Current is { } sync && sync.GetType() != typeof(SynchronizationContext) ||
@@ -586,6 +674,66 @@ namespace System.Runtime.CompilerServices
                 task.ExecuteDirectly(null);
             GC.KeepAlive(methods);
             return task;
+        }
+
+        private static unsafe void InitializeCheckpointFrameTypes(MethodInfo[] methods,
+            (Continuation Frame, ExecutionContext? Context, int Offset)[] frames, TaskCompletionSource<Exception>? notificationFailure)
+        {
+            ExecutionContext? inherited = null;
+            Dictionary<ExecutionContext, ExecutionContext>? updated = null;
+            for (int f = methods.Length - 1; f >= 0; f--)
+            {
+                if (notificationFailure?.Task.IsCompletedSuccessfully == true)
+                    break;
+                var (_, captured, offset) = frames[f];
+                if (offset != 0 && captured != ExecutionContext.DefaultFlowSuppressed)
+                    inherited = captured;
+                MethodInfo method = methods[f];
+                if (method.DeclaringType is not RuntimeType owner || (!method.IsStatic && !owner.IsValueType) ||
+                    (owner.Attributes & TypeAttributes.BeforeFieldInit) != 0)
+                    continue;
+
+                bool initialized = owner.GetNativeTypeHandle().AsMethodTable()->AuxiliaryData->IsClassInited;
+                GC.KeepAlive(owner);
+                if (initialized)
+                    continue;
+                if (inherited == null)
+                {
+                    InitializeCheckpointType(owner);
+                    continue;
+                }
+
+                // An initializer can write an AsyncLocal as soon as it publishes the field. Preserve
+                // those writes for all frames that captured this context, without changing the caller's.
+                var context = updated != null && updated.TryGetValue(inherited, out var previous) ? previous : inherited;
+                var after = context;
+                try
+                {
+                    ExecutionContext.Run(context, _ =>
+                    {
+                        if (notificationFailure?.Task.IsCompletedSuccessfully == true)
+                            return;
+                        InitializeCheckpointType(owner);
+                        after = ExecutionContext.CaptureForRestore() ?? ExecutionContext.Default;
+                    }, null);
+                }
+                catch (Exception ex) when (notificationFailure != null && ExecutionContext.TryReportCheckpointRead(ex) &&
+                    notificationFailure.Task.IsCompletedSuccessfully)
+                {
+                    break;
+                }
+                if (!ReferenceEquals(context, after))
+                    (updated ??= new())[inherited] = after;
+            }
+            if (updated != null)
+            {
+                foreach (var (frame, captured, offset) in frames)
+                {
+                    if (offset != 0 && captured != null && updated.TryGetValue(captured, out var context))
+                        Unsafe.As<byte, ExecutionContext?>(ref Unsafe.Add(ref RuntimeHelpers.GetRawData(frame), offset)) =
+                            context.IsDefault ? null : context;
+                }
+            }
         }
 
         [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2059",
@@ -1301,6 +1449,45 @@ namespace System.Runtime.CompilerServices
 
         private sealed partial class RuntimeAsyncTask<T>
         {
+            private Task<Exception>? m_checkpointNotificationFailure;
+            private int m_checkpointDispatchCount;
+
+            internal void ObserveCheckpointNotifications(Task<Exception> failure)
+            {
+                m_checkpointNotificationFailure = failure;
+                // A context retained by a package can outlive a successful run.
+                var owner = new WeakReference<RuntimeAsyncTask<T>>(this);
+                failure.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() =>
+                {
+                    if (owner.TryGetTarget(out var task))
+                        task.CompleteIdleCheckpointFailure();
+                });
+            }
+
+            private void CompleteIdleCheckpointFailure()
+            {
+                // An await can queue the next dispatch before the current one leaves. Completing the task
+                // clears its continuation action, so only the last dispatcher or an idle observer can do it.
+                if (Volatile.Read(ref m_checkpointDispatchCount) == 0 && CheckpointNotificationError is { } error &&
+                    TrySetException(error))
+                    m_stateObject = null;
+            }
+
+            private void DispatchWithCheckpointNotifications()
+            {
+                Interlocked.Increment(ref m_checkpointDispatchCount);
+                try
+                {
+                    if (CheckpointNotificationError == null)
+                        DispatchContinuationsCore();
+                }
+                finally
+                {
+                    if (Interlocked.Decrement(ref m_checkpointDispatchCount) == 0)
+                        CompleteIdleCheckpointFailure();
+                }
+            }
+
             internal Continuation? CheckpointProofState
             {
                 get => m_stateObject as Continuation;
