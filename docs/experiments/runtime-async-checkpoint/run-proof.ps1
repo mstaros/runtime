@@ -3,7 +3,8 @@ param(
     [switch]$SkipBuild,
     [string]$ScriptTests,
     [string]$AspNetRoot,
-    [switch]$Disassemble
+    [switch]$Disassemble,
+    [string]$StagedCoreRoot
 )
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
@@ -11,26 +12,30 @@ $runtime = (Resolve-Path -LiteralPath $RuntimeRoot).Path
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..\..\..")).Path
 $output = [IO.Directory]::CreateDirectory((Join-Path $repo "artifacts\experiments\runtime-async-checkpoint")).FullName
 Remove-Item -LiteralPath (Join-Path $output "receipt.json") -Force -ErrorAction SilentlyContinue
-if (-not $SkipBuild) {
-    & (Join-Path $PSScriptRoot "build-runtime.cmd") $runtime
-    if ($LASTEXITCODE -ne 0) { throw "Candidate runtime build failed: $LASTEXITCODE" }
-}
-$baseline = Join-Path $runtime "artifacts\tests\coreclr\windows.x64.Release\Tests\Core_Root"
-$candidate = Join-Path $repo "artifacts\bin\coreclr\windows.x64.Release"
-$coreRootPath = Join-Path $output "Core_Root"
-if (Test-Path -LiteralPath $coreRootPath) { Remove-Item -LiteralPath $coreRootPath -Recurse -Force }
-$coreRoot = [IO.Directory]::CreateDirectory($coreRootPath).FullName
-foreach ($name in @("coreclr.dll", "clrjit.dll", "IL\System.Private.CoreLib.dll")) {
-    if (-not (Test-Path -LiteralPath (Join-Path $candidate $name))) { throw "Missing candidate: $name" }
-}
-# Private staging only: never replace the runtime used by MCP servers.
-Copy-Item -Path (Join-Path $baseline "*") -Destination $coreRoot -Recurse -Force
-foreach ($name in @("coreclr.dll", "clrjit.dll")) {
-    Copy-Item -LiteralPath (Join-Path $candidate $name) -Destination (Join-Path $coreRoot $name) -Force
-}
-Copy-Item -LiteralPath (Join-Path $candidate "IL\System.Private.CoreLib.dll") -Destination (Join-Path $coreRoot "System.Private.CoreLib.dll") -Force
-if (Test-Path -LiteralPath (Join-Path $candidate "corerun.exe")) {
-    Copy-Item -LiteralPath (Join-Path $candidate "corerun.exe") -Destination (Join-Path $coreRoot "corerun.exe") -Force
+if ($StagedCoreRoot) {
+    $coreRoot = (Resolve-Path -LiteralPath $StagedCoreRoot).Path
+} else {
+    if (-not $SkipBuild) {
+        & (Join-Path $PSScriptRoot "build-runtime.cmd") $runtime
+        if ($LASTEXITCODE -ne 0) { throw "Candidate runtime build failed: $LASTEXITCODE" }
+    }
+    $baseline = Join-Path $runtime "artifacts\tests\coreclr\windows.x64.Release\Tests\Core_Root"
+    $candidate = Join-Path $repo "artifacts\bin\coreclr\windows.x64.Release"
+    $coreRootPath = Join-Path $output "Core_Root"
+    if (Test-Path -LiteralPath $coreRootPath) { Remove-Item -LiteralPath $coreRootPath -Recurse -Force }
+    $coreRoot = [IO.Directory]::CreateDirectory($coreRootPath).FullName
+    foreach ($name in @("coreclr.dll", "clrjit.dll", "IL\System.Private.CoreLib.dll")) {
+        if (-not (Test-Path -LiteralPath (Join-Path $candidate $name))) { throw "Missing candidate: $name" }
+    }
+    # Private staging only: never replace the runtime used by MCP servers.
+    Copy-Item -Path (Join-Path $baseline "*") -Destination $coreRoot -Recurse -Force
+    foreach ($name in @("coreclr.dll", "clrjit.dll")) {
+        Copy-Item -LiteralPath (Join-Path $candidate $name) -Destination (Join-Path $coreRoot $name) -Force
+    }
+    Copy-Item -LiteralPath (Join-Path $candidate "IL\System.Private.CoreLib.dll") -Destination (Join-Path $coreRoot "System.Private.CoreLib.dll") -Force
+    if (Test-Path -LiteralPath (Join-Path $candidate "corerun.exe")) {
+        Copy-Item -LiteralPath (Join-Path $candidate "corerun.exe") -Destination (Join-Path $coreRoot "corerun.exe") -Force
+    }
 }
 $dotnet = Join-Path $runtime ".dotnet\dotnet.exe"
 $sdk = (Get-Content -LiteralPath (Join-Path $runtime "global.json") -Raw | ConvertFrom-Json).sdk.version
@@ -43,6 +48,7 @@ foreach ($name in @("System.Private.CoreLib", "System.Runtime", "System.Console"
     $compile += '/reference:"' + (Join-Path $coreRoot ($name + ".dll")) + '"'
 }
 $compile += '"' + (Join-Path $PSScriptRoot "CheckpointProof.cs") + '"'
+$compile += '"' + (Join-Path $PSScriptRoot "CheckpointProof.ExecutionContext.cs") + '"'
 $rsp = Join-Path $output "compile.rsp"
 [IO.File]::WriteAllLines($rsp, $compile)
 & $dotnet exec $csc /noconfig ("@" + $rsp)
@@ -116,6 +122,13 @@ function Invoke-CheckpointProducer([string]$Mode, [string]$Path, [string]$Ready,
     Get-Content -LiteralPath $stderr | ForEach-Object { Write-Host $_ }
     return $producerId
 }
+
+$env:DOTNET_JitAsyncCheckpointProof = "4"
+$contextSnapshot = Join-Path $output "execution-context.bin"
+Invoke-CheckpointChild "context-produce" $contextSnapshot
+Invoke-CheckpointChild "context-restore" $contextSnapshot
+Invoke-CheckpointChild "context-notification" $contextSnapshot
+$env:DOTNET_JitAsyncCheckpointProof = "2"
 
 $snapshot = Join-Path $output "checkpoint.bin"
 Remove-Item -LiteralPath $snapshot -Force -ErrorAction SilentlyContinue
@@ -343,6 +356,7 @@ if ($ScriptTests) {
     Write-Host ("ScriptMcp checkpoint receipt: " + ($scriptReceipt | ConvertTo-Json -Depth 4 -Compress))
 }
 $receipt = [ordered]@{
+    executionContext = [ordered]@{ capture = $true; freshRestore = $true; notificationFailureAndWorkerReuse = $true }
     scriptMcp = $scriptReceipt
     succeeded = $true; producerPid = $producer.Id; producerKilled = $true
     snapshotBytes = (Get-Item -LiteralPath $snapshot).Length
