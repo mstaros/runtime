@@ -21,7 +21,7 @@
       <method name="FindCheckpointAsyncLocalField" />
       <method name="IsCheckpointAsyncLocalField" />
       <method name="ReadCheckpointStaticReference" />
-      <method name="AttachCheckpointContextValues" />
+      <method name="BuildCheckpointContext" />
       <method name="CaptureCheckpoint" />
       <method name="CaptureVoidCheckpoint" />
       <method name="ValidateCheckpoint" />

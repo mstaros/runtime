@@ -7,10 +7,6 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Runtime.Serialization;
-#if CORECLR
-using System.Reflection;
-using System.Threading.Tasks;
-#endif
 
 namespace System.Threading
 {
@@ -30,12 +26,6 @@ namespace System.Threading
 
         private readonly IAsyncLocalValueMap? m_localValues;
         private readonly IAsyncLocal[]? m_localChangeNotifications;
-#if CORECLR
-        // Reference field layout is mirrored by ExecutionContextObject in the VM.
-        private readonly WeakReference<IAsyncLocal>[]? m_checkpointNullWrites;
-        private readonly (FieldInfo Field, bool Dropped)[]? m_checkpointFields;
-        internal readonly TaskCompletionSource<Exception>? m_checkpointNotificationFailure;
-#endif
         private readonly bool m_isFlowSuppressed;
         private readonly bool m_isDefault;
 
@@ -110,13 +100,6 @@ namespace System.Threading
         {
             Debug.Assert(isFlowSuppressed != m_isFlowSuppressed);
 
-#if CORECLR
-            if (m_checkpointNullWrites != null || m_checkpointFields != null)
-            {
-                return new ExecutionContext(m_localValues ?? AsyncLocalValueMap.Empty, m_localChangeNotifications,
-                    isFlowSuppressed, m_checkpointNullWrites, m_checkpointFields, m_checkpointNotificationFailure);
-            }
-#endif
             if (m_localValues == null || AsyncLocalValueMap.IsEmpty(m_localValues))
             {
                 return isFlowSuppressed ?
@@ -393,6 +376,10 @@ namespace System.Threading
             // Collect Change Notifications
             IAsyncLocal[]? previousChangeNotifications = previousExecutionCtx?.m_localChangeNotifications;
             IAsyncLocal[]? nextChangeNotifications = nextExecutionCtx?.m_localChangeNotifications;
+#if CORECLR
+            bool checkpointChange = previousExecutionCtx?.m_localValues is CheckpointAsyncLocalValueMap ||
+                nextExecutionCtx?.m_localValues is CheckpointAsyncLocalValueMap;
+#endif
 
             // At least one side must have notifications
             Debug.Assert(previousChangeNotifications != null || nextChangeNotifications != null);
@@ -466,19 +453,27 @@ namespace System.Threading
             }
             catch (Exception ex)
             {
+#if CORECLR
+                // An ordinary handler can enter a restored context and let a dropped read escape.
+                if (TryReportCheckpointRead(ex))
+                    return;
+#endif
                 Environment.FailFast(
                     SR.ExecutionContext_ExceptionInAsyncLocalNotification,
                     ex);
             }
-        }
 
-        private static void NotifyContextChange(IAsyncLocal local, object? previous, object? current)
-        {
+            void NotifyContextChange(IAsyncLocal local, object? previous, object? current)
+            {
 #if CORECLR
-            NotifyCheckpointContextChange(local, previous, current);
-#else
-            local.OnValueChanged(previous, current, contextChanged: true);
+                if (checkpointChange)
+                {
+                    NotifyCheckpointContextChange(local, previous, current);
+                    return;
+                }
 #endif
+                local.OnValueChanged(previous, current, contextChanged: true);
+            }
         }
 
         [DoesNotReturn]
@@ -498,14 +493,13 @@ namespace System.Threading
 
             Debug.Assert(!current.IsDefault);
             Debug.Assert(current.m_localValues != null, "Only the default context should have null, and we shouldn't be here on the default context");
+            if (current.m_localValues.TryGetValue(local, out object? value))
+                return value;
 #if CORECLR
-            if (current.m_checkpointFields != null && current.TryReadCheckpointField(local))
-            {
-                return null;
-            }
+            if (current.m_localValues is CheckpointAsyncLocalValueMap checkpoint)
+                return checkpoint.ReadNamedValue(local);
 #endif
-            current.m_localValues.TryGetValue(local, out object? value);
-            return value;
+            return null;
         }
 
         internal static void SetLocalValue(IAsyncLocal local, object? newValue, bool needChangeNotifications)
@@ -522,47 +516,16 @@ namespace System.Threading
                 hadPreviousValue = current.m_localValues.TryGetValue(local, out previousValue);
             }
 
-#if CORECLR
-            bool sameValue = previousValue == newValue;
             bool notifyValueChanged = needChangeNotifications;
-            var fields = current?.m_checkpointFields;
-            var notificationFailure = current?.m_checkpointNotificationFailure;
-            if (fields != null)
-            {
-                fields = RemoveCheckpointFields(fields, local);
-                if (fields != current!.m_checkpointFields)
-                {
-                    // A holder initialized after attachment can now alias a value supplied by the worker.
-                    // Clear that map entry on a null write, and use the restored view for notifications.
-                    if (fields == null)
-                        notificationFailure = null;
-                    previousValue = null;
-                    sameValue &= newValue == null;
-                    notifyValueChanged &= newValue != null;
-                }
-            }
-
-            // A first null assignment and a clear of a non-notifying local leave no ordinary map entry.
-            // Keep a weak key so clearing an AsyncLocal still releases its key and handler.
-            var nullWrites = current?.m_checkpointNullWrites;
-            if (newValue == null && (!hadPreviousValue || !needChangeNotifications))
-            {
-                nullWrites = RememberCheckpointNull(nullWrites, local);
-            }
-            if (sameValue)
-#else
             if (previousValue == newValue)
-#endif
             {
 #if CORECLR
-                if (fields != current?.m_checkpointFields || nullWrites != current?.m_checkpointNullWrites)
-                {
-                    Thread.CurrentThread._executionContext = new ExecutionContext(
-                        current?.m_localValues ?? AsyncLocalValueMap.Empty, current?.m_localChangeNotifications,
-                        current?.m_isFlowSuppressed ?? false, nullWrites, fields, notificationFailure);
-                }
-#endif
+                if (current?.m_localValues is not CheckpointAsyncLocalValueMap checkpoint || !checkpoint.HasName(local))
+                    return;
+                notifyValueChanged = false;
+#else
                 return;
+#endif
             }
 
             // Regarding 'treatNullValueAsNonexistent: !needChangeNotifications' below:
@@ -613,20 +576,11 @@ namespace System.Threading
             }
 
             Thread.CurrentThread._executionContext =
-#if CORECLR
-                !isFlowSuppressed && AsyncLocalValueMap.IsEmpty(newValues) && nullWrites == null && fields == null
-                    ? null : new ExecutionContext(newValues, newChangeNotifications, isFlowSuppressed, nullWrites, fields, notificationFailure);
-#else
                 (!isFlowSuppressed && AsyncLocalValueMap.IsEmpty(newValues)) ?
                 null : // No values, return to Default context
                 new ExecutionContext(newValues, newChangeNotifications, isFlowSuppressed);
-#endif
 
-#if CORECLR
             if (notifyValueChanged)
-#else
-            if (needChangeNotifications)
-#endif
             {
                 local.OnValueChanged(previousValue, newValue, contextChanged: false);
             }

@@ -46,6 +46,10 @@ namespace System.Threading
             }
         }
 
+#if CORECLR
+        bool IAsyncLocal.HasCheckpointChangeHandler => _valueChangedHandler != null;
+#endif
+
         void IAsyncLocal.OnValueChanged(object? previousValueObj, object? currentValueObj, bool contextChanged)
         {
             Debug.Assert(_valueChangedHandler is not null);
@@ -58,6 +62,9 @@ namespace System.Threading
     /// <summary>Interface to allow non-generic code in ExecutionContext to call into the generic <see cref="AsyncLocal{T}"/> type.</summary>
     internal interface IAsyncLocal
     {
+#if CORECLR
+        bool HasCheckpointChangeHandler { get; }
+#endif
         void OnValueChanged(object? previousValue, object? currentValue, bool contextChanged);
     }
 

@@ -17,72 +17,89 @@ namespace System.Threading
         [ThreadStatic]
         private static (bool Active, Exception? Read) t_checkpointNotification;
 
-        private ExecutionContext(IAsyncLocalValueMap values, IAsyncLocal[]? notifications, bool flowSuppressed,
-            WeakReference<IAsyncLocal>[]? nullWrites, (FieldInfo Field, bool Dropped)[]? fields,
-            TaskCompletionSource<Exception>? failure) : this(values, notifications, flowSuppressed)
+        internal TaskCompletionSource<Exception>? CheckpointNotificationFailure =>
+            (m_localValues as CheckpointAsyncLocalValueMap)?.Failure;
+
+        internal sealed class CheckpointAsyncLocalValueMap : IAsyncLocalValueMap
         {
-            m_checkpointNullWrites = nullWrites;
-            m_checkpointFields = fields;
-            m_checkpointNotificationFailure = failure;
-        }
+            private readonly IAsyncLocalValueMap _inner;
+            // A null value denotes a dropped name. A saved value whose holder was cold at
+            // restore is matched by name until overwritten. Notifications see only the inner map.
+            private readonly (FieldInfo Field, object? Value)[] _names;
+            internal TaskCompletionSource<Exception> Failure { get; }
 
-        private static WeakReference<IAsyncLocal>[] RememberCheckpointNull(WeakReference<IAsyncLocal>[]? previous, IAsyncLocal local)
-        {
-            if (previous == null)
-                return [new WeakReference<IAsyncLocal>(local)];
-
-            foreach (var weak in previous)
-                if (weak.TryGetTarget(out var key) && ReferenceEquals(key, local))
-                    return previous;
-
-            var live = new List<WeakReference<IAsyncLocal>>(previous.Length + 1);
-            foreach (var weak in previous)
-                if (weak.TryGetTarget(out _))
-                    live.Add(weak);
-            live.Add(new WeakReference<IAsyncLocal>(local));
-            return live.ToArray();
-        }
-
-        private static (FieldInfo Field, bool Dropped)[]? RemoveCheckpointFields(
-            (FieldInfo Field, bool Dropped)[] fields, IAsyncLocal local)
-        {
-            List<(FieldInfo Field, bool Dropped)>? keep = null;
-            for (int i = 0; i < fields.Length; i++)
+            internal CheckpointAsyncLocalValueMap(IAsyncLocalValueMap inner,
+                (FieldInfo Field, object? Value)[] names, TaskCompletionSource<Exception> failure)
             {
-                if (ReferenceEquals(AsyncHelpers.ReadCheckpointStaticReference(fields[i].Field), local))
+                System.Diagnostics.Debug.Assert(names.Length != 0);
+                _inner = inner;
+                _names = names;
+                Failure = failure;
+            }
+
+            public bool TryGetValue(IAsyncLocal key, out object? value) => _inner.TryGetValue(key, out value);
+
+            public void VisitCheckpointValues(Action<object, object?> visit) => _inner.VisitCheckpointValues(visit);
+
+            internal void VisitNames(Action<FieldInfo, object?> visit)
+            {
+                foreach (var (field, value) in _names)
                 {
-                    if (keep == null)
+                    if (AsyncHelpers.ReadCheckpointStaticReference(field) is IAsyncLocal key)
                     {
-                        keep = new(fields.Length - 1);
-                        for (int j = 0; j < i; j++)
-                            keep.Add(fields[j]);
+                        if (_inner.TryGetValue(key, out _))
+                            continue;
+                        visit(field, key.HasCheckpointChangeHandler ? null : value);
+                    }
+                    else
+                    {
+                        visit(field, value);
                     }
                 }
-                else
-                {
-                    keep?.Add(fields[i]);
-                }
             }
-            return keep == null ? fields : keep.Count == 0 ? null : keep.ToArray();
-        }
 
-        private bool TryReadCheckpointField(IAsyncLocal local)
-        {
-            foreach (var (field, dropped) in m_checkpointFields!)
+            private int FindName(IAsyncLocal key)
             {
-                if (!ReferenceEquals(AsyncHelpers.ReadCheckpointStaticReference(field), local))
-                    continue;
-                if (!dropped)
-                    return true;
+                for (int i = 0; i < _names.Length; i++)
+                    if (ReferenceEquals(AsyncHelpers.ReadCheckpointStaticReference(_names[i].Field), key))
+                        return i;
+                return -1;
+            }
+
+            internal bool HasName(IAsyncLocal key) => FindName(key) >= 0;
+
+            internal object? ReadNamedValue(IAsyncLocal key)
+            {
+                int index = FindName(key);
+                if (index < 0)
+                    return null;
+                var (field, value) = _names[index];
+                if (value != null && !key.HasCheckpointChangeHandler)
+                    return value;
 
                 var error = new InvalidOperationException(
                     $"{field.DeclaringType}.{field.Name}: value was set before a durable wait and was not restored.");
-                LazyInitializer.EnsureInitialized(ref s_checkpointReadOwners).Add(error, m_checkpointNotificationFailure!);
+                LazyInitializer.EnsureInitialized(ref s_checkpointReadOwners).Add(error, Failure);
                 if (t_checkpointNotification.Active)
                     t_checkpointNotification.Read = error;
                 throw error;
             }
-            return false;
+
+            public IAsyncLocalValueMap Set(IAsyncLocal key, object? value, bool treatNullValueAsNonexistent)
+            {
+                var inner = _inner.Set(key, value, treatNullValueAsNonexistent);
+                int first = FindName(key);
+                if (first < 0)
+                    return ReferenceEquals(inner, _inner) ? this : new CheckpointAsyncLocalValueMap(inner, _names, Failure);
+                if (_names.Length == 1)
+                    return inner;
+
+                var remaining = new List<(FieldInfo Field, object? Value)>(_names.Length - 1);
+                for (int i = 0; i < _names.Length; i++)
+                    if (i < first || (i > first && !ReferenceEquals(AsyncHelpers.ReadCheckpointStaticReference(_names[i].Field), key)))
+                        remaining.Add(_names[i]);
+                return remaining.Count == 0 ? inner : new CheckpointAsyncLocalValueMap(inner, remaining.ToArray(), Failure);
+            }
         }
 
         private static bool FindCheckpointRead(Exception? error, [NotNullWhen(true)] out Exception? read,
@@ -142,67 +159,40 @@ namespace System.Threading
         }
 
         internal (string Culture, string UICulture) VisitCheckpointContext(
-            Action<object, object?> visitValue, Action<FieldInfo, bool> visitField)
+            Action<object, object?, bool> visitValue, Action<FieldInfo, object?> visitName)
         {
             var cultures = CultureInfo.GetCheckpointCultureNames(m_localValues, out var cultureLocal, out var uiCultureLocal);
-            HashSet<object>? namedKeys = null;
-            if (m_checkpointFields != null)
+            m_localValues?.VisitCheckpointValues((key, value) =>
             {
-                foreach (var (field, dropped) in m_checkpointFields)
-                {
-                    visitField(field, dropped);
-                    if (AsyncHelpers.ReadCheckpointStaticReference(field) is IAsyncLocal key)
-                        (namedKeys ??= new(ReferenceEqualityComparer.Instance)).Add(key);
-                }
-            }
-            void Visit(object key, object? value)
-            {
-                if (!ReferenceEquals(key, cultureLocal) && !ReferenceEquals(key, uiCultureLocal) && namedKeys?.Contains(key) != true)
-                    visitValue(key, value);
-            }
-            m_localValues?.VisitCheckpointValues(Visit);
-            if (m_checkpointNullWrites != null)
-            {
-                foreach (var weak in m_checkpointNullWrites)
-                    if (weak.TryGetTarget(out var key) && m_localValues?.TryGetValue(key, out _) != true)
-                        Visit(key, null);
-            }
+                if (!ReferenceEquals(key, cultureLocal) && !ReferenceEquals(key, uiCultureLocal))
+                    visitValue(key, value, ((IAsyncLocal)key).HasCheckpointChangeHandler);
+            });
+            (m_localValues as CheckpointAsyncLocalValueMap)?.VisitNames(visitName);
             return cultures;
         }
 
-        internal ExecutionContext WithCheckpointFields(FieldInfo[] nullFields, FieldInfo[] droppedFields,
+        internal ExecutionContext WithCheckpointValues((FieldInfo Field, object? Value)[] entries,
             TaskCompletionSource<Exception> failure)
         {
-            if (nullFields.Length == 0 && droppedFields.Length == 0 && m_checkpointFields == null)
-                return this;
-
-            var fields = new (FieldInfo Field, bool Dropped)[checked(nullFields.Length + droppedFields.Length)];
-            var seen = new HashSet<FieldInfo>();
-            IAsyncLocalValueMap values = m_localValues ?? AsyncLocalValueMap.Empty;
-            IAsyncLocal[]? notifications = m_localChangeNotifications;
-            for (int i = 0; i < fields.Length; i++)
+            var initial = m_localValues ?? AsyncLocalValueMap.Empty;
+            var inner = initial;
+            List<(FieldInfo Field, object? Value)>? pending = null;
+            foreach (var (field, value) in entries)
             {
-                bool dropped = i >= nullFields.Length;
-                FieldInfo field = dropped ? droppedFields[i - nullFields.Length] : nullFields[i];
-                if (!AsyncHelpers.IsCheckpointAsyncLocalField(field) || !seen.Add(field))
-                    throw new ArgumentException("Expected a distinct static field that can hold an AsyncLocal.");
-
-                fields[i] = (field, dropped);
-                if (AsyncHelpers.ReadCheckpointStaticReference(field) is IAsyncLocal key && values.TryGetValue(key, out _))
+                var key = AsyncHelpers.ReadCheckpointStaticReference(field) as IAsyncLocal;
+                // The callback ran in an empty context. A value it installed is an explicit binding.
+                if (key != null && initial.TryGetValue(key, out _))
+                    continue;
+                if (value != null && key != null && !key.HasCheckpointChangeHandler)
                 {
-                    // The fresh worker may already use this slot. Remove its value before notifications compare maps.
-                    values = values.Set(key, null, treatNullValueAsNonexistent: true);
-                    if (notifications != null && Array.IndexOf(notifications, key) >= 0)
-                    {
-                        var remaining = Array.FindAll(notifications, item => !ReferenceEquals(item, key));
-                        notifications = remaining.Length == 0 ? null : remaining;
-                    }
+                    inner = inner.Set(key, value, treatNullValueAsNonexistent: true);
+                    continue;
                 }
+                (pending ??= new()).Add((field, key?.HasCheckpointChangeHandler == true ? null : value));
             }
-            if (fields.Length == 0 && m_checkpointNullWrites == null && AsyncLocalValueMap.IsEmpty(values))
-                return m_isFlowSuppressed ? DefaultFlowSuppressed : Default;
-            return new ExecutionContext(values, notifications, m_isFlowSuppressed, m_checkpointNullWrites,
-                fields.Length == 0 ? null : fields, droppedFields.Length == 0 ? null : failure);
+            if (pending != null)
+                inner = new CheckpointAsyncLocalValueMap(inner, pending.ToArray(), failure);
+            return ReferenceEquals(inner, initial) ? this : new ExecutionContext(inner, m_localChangeNotifications, m_isFlowSuppressed);
         }
     }
 }

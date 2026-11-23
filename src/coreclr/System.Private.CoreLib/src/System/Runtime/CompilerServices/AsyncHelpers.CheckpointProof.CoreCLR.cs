@@ -26,7 +26,7 @@ namespace System.Runtime.CompilerServices
         // order without decoding a value or creating a frame. For a first frame suspended at a void await,
         // deliverVoidOutcome chooses between delivering the awaited task's outcome (true) and letting the frame
         // read its result from a host-rebound awaiter (false).
-        internal static int GetCheckpointContractVersion() => 3;
+        internal static int GetCheckpointContractVersion() => 4;
 
         [System.Diagnostics.CodeAnalysis.DynamicDependency("_freeCount", typeof(Dictionary<,>))]
         [System.Diagnostics.CodeAnalysis.DynamicDependency("_freeCount", typeof(HashSet<>))]
@@ -47,14 +47,14 @@ namespace System.Runtime.CompilerServices
         // The capture host classifies non-culture values. A previously restored field can cross another wait
         // before its holder is initialized, so visit its name independently of the ordinary value map.
         internal static (string Culture, string UICulture, bool FlowSuppressed) GetCheckpointContextValues(ExecutionContext? context,
-            Action<object, object?> visitValue, Action<FieldInfo, bool> visitField)
+            Action<object, object?, bool> visitValue, Action<FieldInfo, object?> visitName)
         {
             ArgumentNullException.ThrowIfNull(visitValue);
-            ArgumentNullException.ThrowIfNull(visitField);
+            ArgumentNullException.ThrowIfNull(visitName);
             if (ReferenceEquals(context, ExecutionContext.DefaultFlowSuppressed))
                 return (string.Empty, string.Empty, true);
 
-            var (culture, uiCulture) = (context ?? ExecutionContext.Default).VisitCheckpointContext(visitValue, visitField);
+            var (culture, uiCulture) = (context ?? ExecutionContext.Default).VisitCheckpointContext(visitValue, visitName);
             return (culture, uiCulture, false);
         }
 
@@ -118,21 +118,44 @@ namespace System.Runtime.CompilerServices
 
         // The caller provides field metadata from the stored program's resolver and shares one failure
         // source across every context of this restore. A notification never invokes host continuations inline.
-        internal static ExecutionContext AttachCheckpointContextValues(ExecutionContext? context, FieldInfo[] nullFields,
-            FieldInfo[] droppedFields, TaskCompletionSource<Exception> notificationFailure, bool flowSuppressed)
+        internal static ExecutionContext BuildCheckpointContext(Action? bindValues, FieldInfo[] fields, object?[] values,
+            TaskCompletionSource<Exception> notificationFailure, bool flowSuppressed)
         {
-            ArgumentNullException.ThrowIfNull(nullFields);
-            ArgumentNullException.ThrowIfNull(droppedFields);
+            ArgumentNullException.ThrowIfNull(fields);
+            ArgumentNullException.ThrowIfNull(values);
             ArgumentNullException.ThrowIfNull(notificationFailure);
             if ((notificationFailure.Task.CreationOptions & TaskCreationOptions.RunContinuationsAsynchronously) == 0)
                 throw new ArgumentException("Checkpoint notification continuations must run asynchronously.", nameof(notificationFailure));
+            if (fields.Length != values.Length)
+                throw new ArgumentException("Expected one checkpoint value or dropped entry per field.", nameof(values));
             if (flowSuppressed)
             {
-                if (context != null || nullFields.Length != 0 || droppedFields.Length != 0)
+                if (bindValues != null || fields.Length != 0)
                     throw new ArgumentException("A suppressed frame inherits the resumer's context.");
                 return ExecutionContext.DefaultFlowSuppressed;
             }
-            return (context ?? ExecutionContext.Default).WithCheckpointFields(nullFields, droppedFields, notificationFailure);
+
+            ArgumentNullException.ThrowIfNull(bindValues);
+            var entries = new (FieldInfo Field, object? Value)[fields.Length];
+            var seen = new HashSet<FieldInfo>();
+            for (int i = 0; i < fields.Length; i++)
+            {
+                FieldInfo field = fields[i];
+                if (!IsCheckpointAsyncLocalField(field) || !seen.Add(field))
+                    throw new ArgumentException("Expected a distinct static field that can hold an AsyncLocal.", nameof(fields));
+                if (values[i] is { } value && field.FieldType.IsConstructedGenericType &&
+                    !field.FieldType.GenericTypeArguments[0].IsInstanceOfType(value))
+                    throw new ArgumentException("Checkpoint value has the wrong type for its AsyncLocal field.", nameof(values));
+                entries[i] = (field, values[i]);
+            }
+
+            ExecutionContext result = ExecutionContext.Default;
+            ExecutionContext.Run(ExecutionContext.Default, _ =>
+            {
+                bindValues();
+                result = ExecutionContext.Capture() ?? throw new InvalidOperationException("Host binding suppressed context flow.");
+            }, null);
+            return result.WithCheckpointValues(entries, notificationFailure);
         }
 
         internal static object[][] CaptureCheckpoint<T>(
@@ -627,7 +650,7 @@ namespace System.Runtime.CompilerServices
                 {
                     context = decodeBinding!(record[4]) as ExecutionContext
                         ?? throw new NotSupportedException("Host did not restore an execution context.");
-                    if (context.m_checkpointNotificationFailure is { } failure)
+                    if (context.CheckpointNotificationFailure is { } failure)
                     {
                         if (notificationFailure != null && !ReferenceEquals(notificationFailure, failure))
                             throw new NotSupportedException("Restored frame contexts must belong to the same run.");

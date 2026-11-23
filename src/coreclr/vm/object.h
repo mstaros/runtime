@@ -1145,9 +1145,6 @@ private:
     // size.
     OBJECTREF m_localValues;
     OBJECTREF m_localChangeNotifications;
-    OBJECTREF m_checkpointNullWrites;
-    OBJECTREF m_checkpointFields;
-    OBJECTREF m_checkpointNotificationFailure;
     CLR_BOOL m_isFlowSuppressed;
 
 public:
