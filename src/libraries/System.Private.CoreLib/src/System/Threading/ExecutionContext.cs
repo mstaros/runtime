@@ -453,11 +453,6 @@ namespace System.Threading
             }
             catch (Exception ex)
             {
-#if CORECLR
-                // An ordinary handler can enter a restored context and let a dropped read escape.
-                if (TryReportCheckpointRead(ex))
-                    return;
-#endif
                 Environment.FailFast(
                     SR.ExecutionContext_ExceptionInAsyncLocalNotification,
                     ex);
@@ -471,8 +466,17 @@ namespace System.Threading
                     NotifyCheckpointContextChange(local, previous, current);
                     return;
                 }
+                try
+                {
 #endif
-                local.OnValueChanged(previous, current, contextChanged: true);
+                    local.OnValueChanged(previous, current, contextChanged: true);
+#if CORECLR
+                }
+                catch (Exception ex) when (TryReportCheckpointRead(ex))
+                {
+                    // An ordinary handler entered a restored context. Continue notifying the other slots.
+                }
+#endif
             }
         }
 

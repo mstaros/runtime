@@ -223,7 +223,8 @@ public static partial class CheckpointProof
             Require(description.FlowSuppressed && !ContextValues(null, (_, _, _) => { }, (_, _) => { }).FlowSuppressed,
                 "Suppressed flow and the ordinary default context must remain distinct.");
             var drop = ContextField(nameof(Dropped));
-            var context = BuildContext(static () => { }, new[] { drop }, new object?[] { null }, ContextFailure(), false);
+            var failure = ContextFailure();
+            var context = BuildContext(static () => { }, new[] { drop }, new object?[] { null }, failure, false);
             var mapField = typeof(ExecutionContext).GetField("m_localValues", BindingFlags.NonPublic | BindingFlags.Instance)!;
             var checkpointMapType = mapField.GetValue(context)!.GetType();
             ExecutionContext.Run(context, _ =>
@@ -257,7 +258,35 @@ public static partial class CheckpointProof
                 }, null);
                 Require(Dropped.Value == null, "A sibling write leaked.");
             }, null);
+            CheckReentrantNotification(context, failure);
             Console.WriteLine("PASS second capture, last value removed, sibling contexts, and null and non-null overwrites");
+        }
+
+        private static void CheckReentrantNotification(ExecutionContext restored, TaskCompletionSource<Exception> failure)
+        {
+            bool armed = true, inside = false, following = false;
+            var first = new AsyncLocal<string?>(change =>
+            {
+                if (!armed || !change.ThreadContextChanged || change.CurrentValue == null) return;
+                armed = false;
+                inside = true;
+                try { ExecutionContext.Run(restored, _ => GC.KeepAlive(Dropped.Value), null); }
+                finally { inside = false; }
+            });
+            var second = new AsyncLocal<string?>(change =>
+            {
+                if (!inside && change.ThreadContextChanged && change.CurrentValue != null) following = true;
+            });
+            ExecutionContext? ordinary = null;
+            ExecutionContext.Run(ExecutionContext.Capture()!, _ =>
+            {
+                first.Value = "ordinary";
+                second.Value = "ordinary";
+                ordinary = ExecutionContext.Capture();
+            }, null);
+            ExecutionContext.Run(ordinary!, _ => { }, null);
+            Require(!armed && following && failure.Task.IsCompletedSuccessfully,
+                "An ordinary notification that entered a restored context lost the failure or skipped a later handler.");
         }
 
         internal static void RestoreExecutionContext(string path, bool failFirst)
