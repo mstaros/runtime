@@ -349,6 +349,8 @@ namespace Internal.TypeSystem.Ecma
                 case SignatureTypeCode.GenericTypeInstance:
                 case SignatureTypeCode.GenericTypeParameter:
                 case SignatureTypeCode.GenericMethodParameter:
+                // ECMA-335 II.23.2.14 has no leading modifiers, but C# compilers write the unmanaged constraint as System.ValueType with one.
+                case SignatureTypeCode.RequiredModifier:
                     return ParseType(ParseTypeCodeImpl(typeCode));
             }
             ReportInvalidTypeSpecEncoding(typeSpecHandle);

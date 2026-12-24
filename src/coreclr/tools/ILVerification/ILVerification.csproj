@@ -23,6 +23,7 @@
         Preserve proven heap and caller-owned references through managed-reference locals and protected-region returns; retain escape checks on unsafe writes and control-flow merges.
         Reject comparisons of two values of the same value type, and ordering comparisons of two objects of the same type.
         Reject comparisons of a 64-bit integer with a 32-bit integer in either operand order.
+        Accept the TypeSpec that C# compilers write for the unmanaged constraint.
         Accept returned by-ref-like values, such as spans, that refer only to arguments of the method, or that a call built from operands that are safe to return.
     </PackageReleaseNotes>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>

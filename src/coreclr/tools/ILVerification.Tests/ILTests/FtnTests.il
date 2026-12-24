@@ -55,6 +55,18 @@
     }
 }
 
+// Generic test class with the unmanaged constraint of C#, which is a TypeSpec that starts with a modifier
+.class public auto ansi beforefieldinit GenericUnmanaged`1<valuetype .ctor (class [System.Runtime]System.ValueType modreq([System.Runtime]System.Runtime.InteropServices.UnmanagedType)) T>
+       extends [System.Runtime]System.Object
+{
+    .method public hidebysig specialname rtspecialname instance void .ctor() cil managed 
+    {
+        ldarg.0
+        call      instance void [System.Runtime]System.Object::.ctor()
+        ret
+    }
+}
+
 // Test class with generic methods with constraints and private default ctor
 .class public auto ansi beforefieldinit TestClass
        extends [System.Runtime]System.Object
@@ -399,6 +411,24 @@
         // GenericTestClass<int> c = new GenericTestClass<int>();
 
         newobj      instance void class GenericTestClass`1<int32>::.ctor()
+        pop
+        ret
+    }
+
+    .method static public hidebysig void NewObj.IntForUnmanagedConstraint_Valid() cil managed
+    {
+        // GenericUnmanaged<int> c = new GenericUnmanaged<int>();
+
+        newobj      instance void class GenericUnmanaged`1<int32>::.ctor()
+        pop
+        ret
+    }
+
+    .method static public hidebysig void NewObj.StringForUnmanagedConstraint_Invalid_UnsatisfiedMethodParentInst() cil managed
+    {
+        // GenericUnmanaged<string> c = new GenericUnmanaged<string>();
+
+        newobj      instance void class GenericUnmanaged`1<string>::.ctor()
         pop
         ret
     }
