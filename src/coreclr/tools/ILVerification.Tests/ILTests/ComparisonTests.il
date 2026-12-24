@@ -76,6 +76,69 @@
         ret
     }
 
+    .method static public hidebysig void Comparison.SameInt32_Valid(int32 a, int32 b) cil managed
+    {
+        ldarg.0
+        ldarg.1
+        clt
+        pop
+        ret
+    }
+
+    .method static public hidebysig void Comparison.SameInt64_Valid(int64 a, int64 b) cil managed
+    {
+        ldarg.0
+        ldarg.1
+        clt
+        pop
+        ret
+    }
+
+    .method static public hidebysig void Comparison.Int32WithNativeInt_Valid(int32 a, native int b) cil managed
+    {
+        ldarg.0
+        ldarg.1
+        ceq
+        pop
+        ret
+    }
+
+    .method static public hidebysig void Comparison.NativeIntWithInt32_Valid(native int a, int32 b) cil managed
+    {
+        ldarg.0
+        ldarg.1
+        ceq
+        pop
+        ret
+    }
+
+    .method static public hidebysig void Comparison.Int32WithInt64_Invalid_StackUnexpected(int32 a, int64 b) cil managed
+    {
+        ldarg.0
+        ldarg.1
+        ceq
+        pop
+        ret
+    }
+
+    .method static public hidebysig void Comparison.Int64WithInt32_Invalid_StackUnexpected(int64 a, int32 b) cil managed
+    {
+        ldarg.0
+        ldarg.1
+        ceq
+        pop
+        ret
+    }
+
+    .method static public hidebysig void Comparison.BranchOnInt64WithInt32_Invalid_StackUnexpected(int64 a, int32 b) cil managed
+    {
+        ldarg.0
+        ldarg.1
+        blt.s     lbl_ret
+    lbl_ret:
+        ret
+    }
+
     .method static public hidebysig void Comparison.SameValueType_Invalid_StackUnexpected(valuetype [System.Runtime]System.Decimal a, valuetype [System.Runtime]System.Decimal b) cil managed
     {
         ldarg.0

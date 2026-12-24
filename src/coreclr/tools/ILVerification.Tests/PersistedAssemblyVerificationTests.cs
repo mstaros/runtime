@@ -9,6 +9,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using ILVerify;
 using Xunit;
@@ -109,16 +110,34 @@ namespace ILVerification.Tests
         [InlineData("branch", true)]
         [InlineData("stack-merge", true)]
         [InlineData("loop", true)]
+        [InlineData("slice", true)]
+        [InlineData("call-array", true)]
+        [InlineData("call-span", true)]
+        [InlineData("call-write", true)]
+        [InlineData("argument-slice", true)]
+        [InlineData("struct-method", true)]
+        [InlineData("readonly-method", true)]
+        [InlineData("ref-struct", true)]
+        [InlineData("branch-argument", true)]
         [InlineData("local-ref", false)]
         [InlineData("pointer", false)]
         [InlineData("branch-unsafe", false)]
         [InlineData("stack-merge-unsafe", false)]
         [InlineData("loop-unsafe", false)]
         [InlineData("finally-unsafe", false)]
-        [InlineData("alias", false)]
         [InlineData("byref-local-alias", false)]
         [InlineData("constructor-call-unsafe", false)]
-        public static void Span_returns_require_proven_heap_or_default_storage(string scenario, bool accepted)
+        [InlineData("slice-unsafe", false)]
+        [InlineData("call-span-unsafe", false)]
+        [InlineData("call-byref-unsafe", false)]
+        [InlineData("call-write-unsafe", false)]
+        [InlineData("call-address-unsafe", false)]
+        [InlineData("argument-write-unsafe", false)]
+        [InlineData("argument-alias-unsafe", false)]
+        [InlineData("ref-struct-unsafe", false)]
+        [InlineData("ref-struct-write-unsafe", false)]
+        [InlineData("address-merge-unsafe", false)]
+        public static void Span_returns_require_proven_heap_default_or_caller_storage(string scenario, bool accepted)
         {
             foreach (Type spanType in new[] { typeof(Span<int>), typeof(ReadOnlySpan<int>) })
             {
@@ -126,8 +145,10 @@ namespace ILVerification.Tests
                 using var resolver = new ImageResolver(image);
                 var verifier = new Verifier(resolver, new VerifierOptions { SanityChecks = true });
                 verifier.SetSystemModuleName(resolver.SystemModuleName);
-                VerificationResult[] findings = verifier.Verify(resolver.GeneratedAssembly,
-                    FindMethod(resolver.GeneratedAssembly.GetMetadataReader(), "SpanReturn")).ToArray();
+                MetadataReader metadataReader = resolver.GeneratedAssembly.GetMetadataReader();
+                VerificationResult[] findings = metadataReader.MethodDefinitions
+                    .Where(handle => metadataReader.GetString(metadataReader.GetMethodDefinition(handle).Name) is "SpanReturn" or "Callee")
+                    .SelectMany(handle => verifier.Verify(resolver.GeneratedAssembly, handle)).ToArray();
                 if (accepted)
                 {
                     Assert.Empty(findings);
@@ -227,7 +248,8 @@ namespace ILVerification.Tests
         private static byte[] CreateSpanReturnImage(Type spanType, string scenario)
         {
             var assembly = new PersistedAssemblyBuilder(new AssemblyName($"SpanReturns_{Guid.NewGuid():N}"), typeof(object).Assembly);
-            TypeBuilder type = assembly.DefineDynamicModule("SpanReturns").DefineType("SpanReturnImage",
+            ModuleBuilder module = assembly.DefineDynamicModule("SpanReturns");
+            TypeBuilder type = module.DefineType("SpanReturnImage",
                 TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
             MethodBuilder method = type.DefineMethod("SpanReturn", MethodAttributes.Public | MethodAttributes.Static,
                 spanType, new[] { typeof(bool), typeof(int[]) });
@@ -236,7 +258,16 @@ namespace ILVerification.Tests
             LocalBuilder element = il.DeclareLocal(typeof(int));
             ConstructorInfo arrayConstructor = spanType.GetConstructor(new[] { typeof(int[]) });
             ConstructorInfo refConstructor = spanType.GetConstructor(new[] { typeof(int).MakeByRefType() });
+            MethodInfo slice = spanType.GetMethod("Slice", new[] { typeof(int) });
 
+            void CallCallee(Type returnType, Type[] parameters, Action<ILGenerator> emitBody)
+            {
+                MethodBuilder callee = type.DefineMethod("Callee", MethodAttributes.Public | MethodAttributes.Static, returnType, parameters);
+                ILGenerator calleeIL = callee.GetILGenerator();
+                emitBody(calleeIL);
+                calleeIL.Emit(OpCodes.Ret);
+                il.Emit(OpCodes.Call, callee);
+            }
             void ArrayValue()
             {
                 il.Emit(OpCodes.Ldarg_1);
@@ -327,21 +358,116 @@ namespace ILVerification.Tests
                     il.BeginFinallyBlock(); UnsafeValue(); il.Emit(OpCodes.Stloc, result);
                     il.EndExceptionBlock(); il.Emit(OpCodes.Ldloc, result);
                     break;
-                case "alias":
-                {
-                    MethodBuilder writer = type.DefineMethod("UnknownWriter", MethodAttributes.Public | MethodAttributes.Static,
-                        typeof(void), new[] { spanType.MakeByRefType() });
-                    ILGenerator writerIL = writer.GetILGenerator();
-                    writerIL.Emit(OpCodes.Ldarg_0); writerIL.Emit(OpCodes.Initobj, spanType); writerIL.Emit(OpCodes.Ret);
-                    ArrayValue(); il.Emit(OpCodes.Stloc, result); il.Emit(OpCodes.Ldloca, result);
-                    il.Emit(OpCodes.Call, writer); il.Emit(OpCodes.Ldloc, result);
-                    break;
-                }
                 case "byref-local-alias":
                 {
                     LocalBuilder alias = il.DeclareLocal(spanType.MakeByRefType());
                     ArrayValue(); il.Emit(OpCodes.Stloc, result); il.Emit(OpCodes.Ldloca, result); il.Emit(OpCodes.Stloc, alias);
                     il.Emit(OpCodes.Ldloc, alias); UnsafeValue(); il.Emit(OpCodes.Stobj, spanType); il.Emit(OpCodes.Ldloc, result);
+                    break;
+                }
+                case "slice":
+                case "slice-unsafe":
+                    if (scenario == "slice") ArrayValue(); else UnsafeValue();
+                    il.Emit(OpCodes.Stloc, result); il.Emit(OpCodes.Ldloca, result); il.Emit(OpCodes.Ldc_I4_0); il.Emit(OpCodes.Call, slice);
+                    break;
+                case "call-array":
+                    il.Emit(OpCodes.Ldarg_1);
+                    CallCallee(spanType, new[] { typeof(int[]) }, callee => { callee.Emit(OpCodes.Ldarg_0); callee.Emit(OpCodes.Newobj, arrayConstructor); });
+                    break;
+                case "call-span":
+                case "call-span-unsafe":
+                    if (scenario == "call-span") ArrayValue(); else UnsafeValue();
+                    CallCallee(spanType, new[] { spanType }, callee => callee.Emit(OpCodes.Ldarg_0));
+                    break;
+                case "call-byref-unsafe":
+                    il.Emit(OpCodes.Ldloca, element);
+                    CallCallee(spanType, new[] { typeof(int).MakeByRefType() }, callee => { callee.Emit(OpCodes.Ldarg_0); callee.Emit(OpCodes.Newobj, refConstructor); });
+                    break;
+                case "argument-slice":
+                    ArrayValue();
+                    CallCallee(spanType, new[] { spanType }, callee => { callee.Emit(OpCodes.Ldarga_S, (byte)0); callee.Emit(OpCodes.Ldc_I4_0); callee.Emit(OpCodes.Call, slice); });
+                    break;
+                case "argument-write-unsafe":
+                case "argument-alias-unsafe":
+                    ArrayValue();
+                    CallCallee(spanType, new[] { spanType }, callee =>
+                    {
+                        LocalBuilder local = callee.DeclareLocal(typeof(int));
+                        bool alias = scenario == "argument-alias-unsafe";
+                        if (alias) callee.Emit(OpCodes.Ldarga_S, (byte)0);
+                        callee.Emit(OpCodes.Ldloca, local); callee.Emit(OpCodes.Newobj, refConstructor);
+                        if (alias) callee.Emit(OpCodes.Stobj, spanType); else callee.Emit(OpCodes.Starg_S, (byte)0);
+                        callee.Emit(OpCodes.Ldarg_0);
+                    });
+                    break;
+                case "call-write":
+                case "call-write-unsafe":
+                    il.Emit(OpCodes.Ldloca, result);
+                    if (scenario == "call-write") ArrayValue(); else UnsafeValue();
+                    CallCallee(typeof(void), new[] { spanType.MakeByRefType(), spanType },
+                        callee => { callee.Emit(OpCodes.Ldarg_0); callee.Emit(OpCodes.Ldarg_1); callee.Emit(OpCodes.Stobj, spanType); });
+                    il.Emit(OpCodes.Ldloc, result);
+                    break;
+                case "call-address-unsafe":
+                    il.Emit(OpCodes.Ldloca, result);
+                    CallCallee(spanType.MakeByRefType(), new[] { spanType.MakeByRefType() }, callee => callee.Emit(OpCodes.Ldarg_0));
+                    UnsafeValue(); il.Emit(OpCodes.Stobj, spanType); il.Emit(OpCodes.Ldloc, result);
+                    break;
+                case "struct-method":
+                {
+                    Type memoryType = spanType == typeof(Span<int>) ? typeof(Memory<int>) : typeof(ReadOnlyMemory<int>);
+                    LocalBuilder memory = il.DeclareLocal(memoryType);
+                    il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Newobj, memoryType.GetConstructor(new[] { typeof(int[]) }));
+                    il.Emit(OpCodes.Stloc, memory); il.Emit(OpCodes.Ldloca, memory); il.Emit(OpCodes.Call, memoryType.GetProperty("Span").GetMethod);
+                    break;
+                }
+                case "readonly-method":
+                    ArrayValue(); il.Emit(OpCodes.Stloc, result); il.Emit(OpCodes.Ldloca, result);
+                    il.Emit(OpCodes.Ldloca, element); il.Emit(OpCodes.Newobj, typeof(Span<int>).GetConstructor(new[] { typeof(int).MakeByRefType() }));
+                    il.Emit(OpCodes.Call, spanType.GetMethod("TryCopyTo")); il.Emit(OpCodes.Pop); il.Emit(OpCodes.Ldloc, result);
+                    break;
+                case "ref-struct":
+                case "ref-struct-unsafe":
+                case "ref-struct-write-unsafe":
+                {
+                    TypeBuilder holder = module.DefineType("Holder", TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.SequentialLayout, typeof(ValueType));
+                    holder.SetCustomAttribute(new CustomAttributeBuilder(typeof(IsByRefLikeAttribute).GetConstructor(Type.EmptyTypes), Array.Empty<object>()));
+                    FieldBuilder value = holder.DefineField("_value", spanType, FieldAttributes.Private);
+                    ConstructorBuilder constructor = holder.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, new[] { spanType });
+                    MethodBuilder set = holder.DefineMethod("Set", MethodAttributes.Public, typeof(void), new[] { spanType });
+                    foreach (ILGenerator setIL in new[] { constructor.GetILGenerator(), set.GetILGenerator() })
+                    {
+                        setIL.Emit(OpCodes.Ldarg_0); setIL.Emit(OpCodes.Ldarg_1); setIL.Emit(OpCodes.Stfld, value); setIL.Emit(OpCodes.Ret);
+                    }
+                    MethodBuilder get = holder.DefineMethod("Get", MethodAttributes.Public, spanType, Type.EmptyTypes);
+                    ILGenerator getIL = get.GetILGenerator();
+                    getIL.Emit(OpCodes.Ldarg_0); getIL.Emit(OpCodes.Ldfld, value); getIL.Emit(OpCodes.Ret);
+                    holder.CreateType();
+
+                    LocalBuilder local = il.DeclareLocal(holder);
+                    if (scenario == "ref-struct-unsafe") UnsafeValue(); else ArrayValue();
+                    il.Emit(OpCodes.Newobj, constructor); il.Emit(OpCodes.Stloc, local);
+                    il.Emit(OpCodes.Ldloca, local);
+                    if (scenario == "ref-struct-write-unsafe") UnsafeValue(); else ArrayValue();
+                    il.Emit(OpCodes.Call, set);
+                    il.Emit(OpCodes.Ldloca, local); il.Emit(OpCodes.Call, get);
+                    break;
+                }
+                case "branch-argument":
+                case "address-merge-unsafe":
+                {
+                    Label alternate = il.DefineLabel(), join = il.DefineLabel();
+                    bool merge = scenario == "address-merge-unsafe";
+                    ArrayValue(); il.Emit(OpCodes.Stloc, result);
+                    if (!merge) il.Emit(OpCodes.Ldloca, result);
+                    il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Brfalse, alternate);
+                    if (merge) il.Emit(OpCodes.Ldloca, result); else il.Emit(OpCodes.Ldc_I4_0);
+                    il.Emit(OpCodes.Br, join);
+                    il.MarkLabel(alternate);
+                    if (merge) il.Emit(OpCodes.Ldloca, il.DeclareLocal(spanType)); else il.Emit(OpCodes.Ldc_I4_0);
+                    il.MarkLabel(join);
+                    if (merge) { UnsafeValue(); il.Emit(OpCodes.Stobj, spanType); il.Emit(OpCodes.Ldloc, result); }
+                    else il.Emit(OpCodes.Call, slice);
                     break;
                 }
                 default: throw new ArgumentException(scenario, nameof(scenario));

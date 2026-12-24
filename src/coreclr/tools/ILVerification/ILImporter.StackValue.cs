@@ -20,19 +20,19 @@ namespace Internal.IL
             ThisPtr = 1 << 3,
         }
         private StackValueFlags Flags;
-        private int _spanLocalIndexPlusOne;
+        private int _byRefLikeVariableIndexPlusOne;
 
-        // Only direct addresses of tracked span locals carry this origin. Unknown uses
-        // invalidate the local's method-wide return-safety invariant.
-        public int SpanLocalIndex => _spanLocalIndexPlusOne - 1;
+        // Only direct addresses of tracked by-ref-like locals and arguments carry this origin. Unknown uses
+        // invalidate the variable's method-wide return-safety invariant.
+        public int ByRefLikeVariableIndex => _byRefLikeVariableIndexPlusOne - 1;
 
-        public void SetSpanLocalIndex(int index)
+        public void SetByRefLikeVariableIndex(int index)
         {
             Debug.Assert(Kind == StackValueKind.ByRef && Type.IsByRefLike);
-            _spanLocalIndexPlusOne = index + 1;
+            _byRefLikeVariableIndexPlusOne = index + 1;
         }
 
-        public void ClearSpanLocalIndex() => _spanLocalIndexPlusOne = 0;
+        public void ClearByRefLikeVariableIndex() => _byRefLikeVariableIndexPlusOne = 0;
 
         public void ClearIsPermanentHome() => Flags &= ~StackValueFlags.PermanentHome;
 
@@ -46,7 +46,7 @@ namespace Internal.IL
             this.Type = type;
             this.Method = method;
             this.Flags = flags;
-            _spanLocalIndexPlusOne = 0;
+            _byRefLikeVariableIndexPlusOne = 0;
         }
 
         public void SetIsReadOnly()
@@ -182,7 +182,7 @@ namespace Internal.IL
 
             var value = (StackValue)obj;
             return this.Kind == value.Kind && this.Flags == value.Flags && this.Type == value.Type
-                && _spanLocalIndexPlusOne == value._spanLocalIndexPlusOne;
+                && _byRefLikeVariableIndexPlusOne == value._byRefLikeVariableIndexPlusOne;
         }
 
         public static bool operator ==(StackValue left, StackValue right)
@@ -680,7 +680,7 @@ namespace Internal.IL
                     }
 
                 case StackValueKind.Int32:
-                    return (dst.Kind == StackValueKind.Int64 || dst.Kind == StackValueKind.NativeInt);
+                    return (dst.Kind == StackValueKind.Int32 || dst.Kind == StackValueKind.NativeInt);
 
                 case StackValueKind.Int64:
                     return (dst.Kind == StackValueKind.Int64);

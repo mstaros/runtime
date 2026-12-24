@@ -55,12 +55,11 @@ namespace Internal.IL
         readonly byte[] _ilBytes;
         readonly LocalVariableDefinition[] _locals;
 
-        // Return-safe locals contain heap/default storage; byref arguments start in caller-owned storage.
+        // Return-safe variables contain heap/default storage; byref and by-ref-like arguments start with caller-owned storage.
         // Every reachable write must preserve that lifetime, including writes in handlers.
         // Facts only change from safe to unknown; affected blocks are then reimported.
         readonly bool _trackReturnLifetime;
-        bool[] _safeReturnLocals;
-        bool[] _safeReturnArguments;
+        readonly bool[] _safeReturnVariables; // The locals, then the arguments
         bool _returnLifetimeChanged;
 
         readonly bool _initLocals;
@@ -159,14 +158,14 @@ namespace Internal.IL
             _stack[_stackTop++] = value;
         }
 
-        StackValue Pop(bool allowUninitThis = false, bool allowSpanLocalAddress = false)
+        StackValue Pop(bool allowUninitThis = false, bool allowByRefLikeVariableAddress = false)
         {
             FatalCheck(_stackTop > 0, VerifierError.StackUnderflow);
 
             var stackValue = _stack[--_stackTop];
 
-            if (!allowSpanLocalAddress)
-                InvalidateReturnLocal(stackValue);
+            if (!allowByRefLikeVariableAddress)
+                InvalidateReturnVariable(stackValue);
 
             if (!allowUninitThis)
                 Check(!_trackObjCtorState || !stackValue.IsThisPtr || _isThisInitialized, VerifierError.UninitStack, stackValue);
@@ -220,29 +219,17 @@ namespace Internal.IL
 
             _ilBytes = _methodIL.GetILBytes();
             _locals = _methodIL.GetLocals();
-            _trackReturnLifetime = _methodSignature.ReturnType.IsByRef || IsSupportedSpan(_methodSignature.ReturnType);
+            _trackReturnLifetime = _methodSignature.ReturnType.IsByRef || _methodSignature.ReturnType.IsByRefLike;
             if (_trackReturnLifetime)
             {
-                for (int i = 0; i < _locals.Length; i++)
-                {
-                    if (_locals[i].Type.IsByRef || IsSupportedSpan(_locals[i].Type))
-                    {
-                        _safeReturnLocals ??= new bool[_locals.Length];
-                        _safeReturnLocals[i] = _initLocals;
-                    }
-                }
-            }
-
-            if (_methodSignature.ReturnType.IsByRef)
-            {
                 int argumentCount = _methodSignature.Length + (_thisType == null ? 0 : 1);
+                _safeReturnVariables = new bool[_locals.Length + argumentCount];
+                for (int i = 0; i < _locals.Length; i++)
+                    _safeReturnVariables[i] = _initLocals && (_locals[i].Type.IsByRef || _locals[i].Type.IsByRefLike);
                 for (int i = 0; i < argumentCount; i++)
                 {
-                    if (GetVarType(i, argument: true).IsByRef)
-                    {
-                        _safeReturnArguments ??= new bool[argumentCount];
-                        _safeReturnArguments[i] = true;
-                    }
+                    TypeDesc argumentType = GetVarType(i, argument: true);
+                    _safeReturnVariables[_locals.Length + i] = argumentType.IsByRef || argumentType.IsByRefLike;
                 }
             }
 
@@ -1483,51 +1470,45 @@ namespace Internal.IL
         }
 
         // Access and pointer findings remain visible while lifetime dataflow continues for
-        // span and byref returns. Other errors retain the existing stop-on-error behavior.
+        // by-ref-like and byref returns. Other errors retain the existing stop-on-error behavior.
         bool CanContinueVerification(BasicBlock block)
             => block.ErrorCount == 0
                 || (_trackReturnLifetime && block.ErrorCount == block.NonBlockingErrorCount);
 
-        bool IsSupportedSpan(TypeDesc type)
+        void InvalidateReturnVariable(StackValue address)
         {
-            if (!type.IsByRefLike || !type.HasInstantiation || type.Instantiation.Length != 1)
-                return false;
-
-            TypeDesc definition = type.GetTypeDefinition();
-            return definition == _typeSystemContext.SystemModule.GetType("System"u8, "Span`1"u8, false)
-                || definition == _typeSystemContext.SystemModule.GetType("System"u8, "ReadOnlySpan`1"u8, false);
+            if (address.ByRefLikeVariableIndex >= 0)
+                InvalidateReturnVariable(address.ByRefLikeVariableIndex);
         }
 
-        void InvalidateReturnLocal(StackValue address)
+        void InvalidateReturnVariable(int index)
         {
-            if (address.SpanLocalIndex >= 0)
-                InvalidateReturnLocal(address.SpanLocalIndex);
-        }
-
-        void InvalidateReturnLocal(int index)
-        {
-            if (_safeReturnLocals != null && _safeReturnLocals[index])
+            if (_safeReturnVariables != null && _safeReturnVariables[index])
             {
-                _safeReturnLocals[index] = false;
+                _safeReturnVariables[index] = false;
                 _returnLifetimeChanged = true;
             }
         }
 
-        bool IsArrayBackedSpanCreation(MethodDesc method)
+        int GetReturnVariableIndex(int index, bool argument) => argument ? _locals.Length + index : index;
+
+        // Whether the value refers to no storage of this method. The address of a tracked by-ref-like variable stands
+        // for what the variable refers to.
+        bool IsSafeToReturn(StackValue value)
         {
-            MethodSignature signature = method.Signature;
-            TypeDesc span = method.IsConstructor ? method.OwningType : signature.ReturnType;
-            if (!IsSupportedSpan(span) || method.OwningType != span || signature.Length == 0)
-                return false;
-            if (signature[0] is not ArrayType array || !array.IsSzArray || array.ElementType != span.Instantiation[0])
-                return false;
+            if (value.ByRefLikeVariableIndex >= 0)
+                return _safeReturnVariables[value.ByRefLikeVariableIndex];
 
-            if (!method.IsConstructor)
-                return signature.IsStatic && method.Name == "op_Implicit"u8 && signature.Length == 1;
+            return value.IsPermanentHome || (value.Kind != StackValueKind.ByRef
+                && (value.Kind != StackValueKind.ValueType || !value.Type.IsByRefLike));
+        }
 
-            return !signature.IsStatic && (signature.Length == 1
-                || (signature.Length == 3 && signature[1].IsWellKnownType(WellKnownType.Int32)
-                    && signature[2].IsWellKnownType(WellKnownType.Int32)));
+        // Whether the method can store nothing in the variable that it is called on.
+        static bool HasReadOnlyThis(MethodDesc method)
+        {
+            const string Namespace = "System.Runtime.CompilerServices", Name = "IsReadOnlyAttribute";
+            return !method.Signature.IsStatic && !method.IsConstructor && (method.HasCustomAttribute(Namespace, Name)
+                || (method.OwningType is MetadataType owner && owner.HasCustomAttribute(Namespace, Name)));
         }
 
         void ImportNop()
@@ -1570,7 +1551,7 @@ namespace Internal.IL
             CheckIsNotPointer(varType);
 
             var stackValue = StackValue.CreateFromType(varType);
-            if (argument ? _safeReturnArguments != null && _safeReturnArguments[index] : _safeReturnLocals != null && _safeReturnLocals[index])
+            if (_safeReturnVariables != null && _safeReturnVariables[GetReturnVariableIndex(index, argument)])
                 stackValue.SetIsPermanentHome();
             if (index == 0 && argument && _thisType != null)
             {
@@ -1592,17 +1573,7 @@ namespace Internal.IL
 
             CheckIsAssignable(value, StackValue.CreateFromType(varType));
             if (!value.IsPermanentHome)
-            {
-                if (!argument)
-                {
-                    InvalidateReturnLocal(index);
-                }
-                else if (_safeReturnArguments != null && _safeReturnArguments[index])
-                {
-                    _safeReturnArguments[index] = false;
-                    _returnLifetimeChanged = true;
-                }
-            }
+                InvalidateReturnVariable(GetReturnVariableIndex(index, argument));
         }
 
         void ImportAddressOfVar(int index, bool argument)
@@ -1615,8 +1586,8 @@ namespace Internal.IL
             Check(!varType.IsByRef, VerifierError.ByrefOfByref);
 
             var stackValue = StackValue.CreateByRef(varType);
-            if (!argument && _safeReturnLocals != null && IsSupportedSpan(varType))
-                stackValue.SetSpanLocalIndex(index);
+            if (_safeReturnVariables != null && varType.IsByRefLike)
+                stackValue.SetByRefLikeVariableIndex(GetReturnVariableIndex(index, argument));
             if (index == 0 && argument && _thisType != null)
             {
                 Debug.Assert(varType == _thisType);
@@ -1630,7 +1601,7 @@ namespace Internal.IL
 
         void ImportDup()
         {
-            var value = Pop(allowUninitThis: true, allowSpanLocalAddress: true);
+            var value = Pop(allowUninitThis: true, allowByRefLikeVariableAddress: true);
 
             // this could be the beginning of a delegate create
             _delegateCreateStart = _currentInstructionOffset;
@@ -1693,7 +1664,9 @@ namespace Internal.IL
             MethodDesc method = ResolveMethodToken(token);
 
             MethodSignature sig = method.Signature;
-            bool safeSpanResult = IsArrayBackedSpanCreation(method);
+            // As in C#, a by-ref-like value that the call returns or constructs refers to nothing but what its arguments refer to.
+            bool safeArguments = true;
+            int argumentsEnd = _stackTop;
 
             TypeDesc methodType = sig.IsStatic ? null : method.OwningType;
 
@@ -1734,8 +1707,9 @@ namespace Internal.IL
             {
                 for (int i = sig.Length - 1; i >= 0; i--)
                 {
-                    var actual = Pop(allowUninitThis: true);
+                    var actual = Pop(allowUninitThis: true, allowByRefLikeVariableAddress: true);
                     var declared = StackValue.CreateFromType(sig[i]);
+                    safeArguments &= !sig[i].IsPointer && IsSafeToReturn(actual);
 
                     CheckIsAssignable(actual, declared);
 
@@ -1771,9 +1745,11 @@ namespace Internal.IL
             else
             if (methodType != null)
             {
-                var actualThis = Pop(allowUninitThis: true, allowSpanLocalAddress: true);
-                if (!safeSpanResult)
-                    InvalidateReturnLocal(actualThis);
+                var actualThis = Pop(allowUninitThis: true, allowByRefLikeVariableAddress: true);
+                // C# lets only [UnscopedRef] methods return a reference to the storage of an ordinary struct that they are
+                // called on. Like a returned byref, that is not checked here.
+                if (actualThis.Kind != StackValueKind.ByRef || actualThis.Type.IsByRefLike)
+                    safeArguments &= IsSafeToReturn(actualThis);
                 instance = actualThis.Type;
                 var declaredThis = methodType.IsValueType ?
                     StackValue.CreateByRef(methodType) : StackValue.CreateObjRef(methodType);
@@ -1851,6 +1827,14 @@ namespace Internal.IL
                 }
             }
 
+            // The call can store what its arguments refer to in every by-ref-like variable that it gets the address of,
+            // and an address that it returns can be used to do so later.
+            if (_safeReturnVariables != null && (!safeArguments || sig.ReturnType is ByRefType { ParameterType.IsByRefLike: true }))
+            {
+                for (int i = HasReadOnlyThis(method) ? _stackTop + 1 : _stackTop; i < argumentsEnd; i++)
+                    InvalidateReturnVariable(_stack[i]);
+            }
+
             // Check any constraints on the callee's class and type parameters
             if (!method.OwningType.CheckConstraints())
                 VerificationError(VerifierError.UnsatisfiedMethodParentInst, method.OwningType);
@@ -1893,7 +1877,7 @@ namespace Internal.IL
             if (opcode == ILOpcode.newobj)
             {
                 var returnValue = StackValue.CreateFromType(methodType);
-                if (safeSpanResult)
+                if (safeArguments && methodType.IsByRefLike)
                     returnValue.SetIsPermanentHome();
                 Push(returnValue);
             }
@@ -1915,7 +1899,7 @@ namespace Internal.IL
                     ClearPendingPrefix(Prefix.ReadOnly);
                 }
 
-                if (returnValue.Kind == StackValueKind.ByRef || safeSpanResult)
+                if (returnValue.Kind == StackValueKind.ByRef || (safeArguments && returnType.IsByRefLike))
                     returnValue.SetIsPermanentHome();
 
                 Push(returnValue);
@@ -2171,14 +2155,6 @@ namespace Internal.IL
 
             PropagateThisState(_currentBasicBlock, next);
 
-            // An address crossing a branch requires alias analysis outside this
-            // bounded span-return proof. Keep the corresponding local unknown.
-            for (int i = 0; i < _stackTop; i++)
-            {
-                InvalidateReturnLocal(_stack[i]);
-                _stack[i].ClearSpanLocalIndex();
-            }
-
             // Propagate stack across block bounds
             StackValue[] entryStack = next.EntryStack;
 
@@ -2190,6 +2166,14 @@ namespace Internal.IL
                 {
                     // TODO: Do we need to allow conversions?
                     FatalCheck(entryStack[i].Kind == _stack[i].Kind, VerifierError.PathStackUnexpected, entryStack[i], _stack[i]);
+
+                    if (entryStack[i].ByRefLikeVariableIndex != _stack[i].ByRefLikeVariableIndex)
+                    {
+                        // A store through the merged address could write to either variable.
+                        InvalidateReturnVariable(entryStack[i]);
+                        InvalidateReturnVariable(_stack[i]);
+                        entryStack[i].ClearByRefLikeVariableIndex();
+                    }
 
                     if (entryStack[i].Type != null && (entryStack[i].Kind == StackValueKind.ByRef || entryStack[i].Type.IsByRefLike)
                         && entryStack[i].IsPermanentHome && !_stack[i].IsPermanentHome)
@@ -2453,7 +2437,7 @@ namespace Internal.IL
             ClearPendingPrefix(Prefix.Unaligned);
             ClearPendingPrefix(Prefix.Volatile);
 
-            var address = Pop(allowSpanLocalAddress: true);
+            var address = Pop(allowByRefLikeVariableAddress: true);
             CheckIsByRef(address);
 
             if (type == null)
@@ -2466,7 +2450,7 @@ namespace Internal.IL
                 CheckIsAssignable(address.Type.GetVerificationType(), type.GetVerificationType());
             }
             var value = StackValue.CreateFromType(type);
-            if (IsSupportedSpan(type) && address.SpanLocalIndex >= 0 && _safeReturnLocals[address.SpanLocalIndex])
+            if (type.IsByRefLike && IsSafeToReturn(address))
                 value.SetIsPermanentHome();
             Push(value);
         }
@@ -2482,9 +2466,9 @@ namespace Internal.IL
             ClearPendingPrefix(Prefix.Volatile);
 
             var value = Pop();
-            var address = Pop(allowSpanLocalAddress: true);
+            var address = Pop(allowByRefLikeVariableAddress: true);
             if (!value.IsPermanentHome)
-                InvalidateReturnLocal(address);
+                InvalidateReturnVariable(address);
 
             Check(!address.IsReadOnly, VerifierError.ReadOnlyIllegalWrite);
 
@@ -2527,7 +2511,7 @@ namespace Internal.IL
         {
             var type = ResolveTypeToken(token);
 
-            var value = Pop(allowSpanLocalAddress: true);
+            var value = Pop(allowByRefLikeVariableAddress: true);
 
             Check(value.Kind == StackValueKind.ByRef, VerifierError.StackByRef, value);
 
