@@ -640,7 +640,10 @@ namespace Internal.IL
 
         bool IsBinaryComparable(StackValue src, StackValue dst, ILOpcode op)
         {
-            if (src.Kind == dst.Kind && src.Type == dst.Type)
+            // Matching types do not lift the operand rules of ECMA-335 III.1.5: value types have no comparison, and objects
+            // compare only for equality.
+            if (src.Kind == dst.Kind && src.Type == dst.Type &&
+                src.Kind != StackValueKind.ValueType && src.Kind != StackValueKind.ObjRef)
                 return true;
 
             switch (src.Kind)
