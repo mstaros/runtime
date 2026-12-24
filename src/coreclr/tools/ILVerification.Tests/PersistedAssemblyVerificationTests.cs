@@ -119,6 +119,7 @@ namespace ILVerification.Tests
         [InlineData("readonly-method", true)]
         [InlineData("ref-struct", true)]
         [InlineData("branch-argument", true)]
+        [InlineData("stored-address", true)]
         [InlineData("local-ref", false)]
         [InlineData("pointer", false)]
         [InlineData("branch-unsafe", false)]
@@ -137,6 +138,8 @@ namespace ILVerification.Tests
         [InlineData("ref-struct-unsafe", false)]
         [InlineData("ref-struct-write-unsafe", false)]
         [InlineData("address-merge-unsafe", false)]
+        [InlineData("stored-address-unsafe", false)]
+        [InlineData("stored-addresses-unsafe", false)]
         public static void Span_returns_require_proven_heap_default_or_caller_storage(string scenario, bool accepted)
         {
             foreach (Type spanType in new[] { typeof(Span<int>), typeof(ReadOnlySpan<int>) })
@@ -402,8 +405,25 @@ namespace ILVerification.Tests
                     break;
                 case "call-write":
                 case "call-write-unsafe":
+                case "stored-address":
+                case "stored-address-unsafe":
+                case "stored-addresses-unsafe":
                     il.Emit(OpCodes.Ldloca, result);
-                    if (scenario == "call-write") ArrayValue(); else UnsafeValue();
+                    if (scenario.StartsWith("stored", StringComparison.Ordinal))
+                    {
+                        LocalBuilder address = il.DeclareLocal(spanType.MakeByRefType());
+                        il.Emit(OpCodes.Stloc, address);
+                        if (scenario == "stored-addresses-unsafe")
+                        {
+                            // The write reaches either variable.
+                            Label stored = il.DefineLabel();
+                            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Brfalse, stored);
+                            il.Emit(OpCodes.Ldloca, il.DeclareLocal(spanType)); il.Emit(OpCodes.Stloc, address);
+                            il.MarkLabel(stored);
+                        }
+                        il.Emit(OpCodes.Ldloc, address);
+                    }
+                    if (scenario is "call-write" or "stored-address") ArrayValue(); else UnsafeValue();
                     CallCallee(typeof(void), new[] { spanType.MakeByRefType(), spanType },
                         callee => { callee.Emit(OpCodes.Ldarg_0); callee.Emit(OpCodes.Ldarg_1); callee.Emit(OpCodes.Stobj, spanType); });
                     il.Emit(OpCodes.Ldloc, result);

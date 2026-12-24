@@ -60,6 +60,7 @@ namespace Internal.IL
         // Facts only change from safe to unknown; affected blocks are then reimported.
         readonly bool _trackReturnLifetime;
         readonly bool[] _safeReturnVariables; // The locals, then the arguments
+        readonly int[] _storedAddresses; // For a byref local: 0 = nothing stored, n > 0 = the address of variable n - 1, -1 = other
         bool _returnLifetimeChanged;
 
         readonly bool _initLocals;
@@ -224,6 +225,7 @@ namespace Internal.IL
             {
                 int argumentCount = _methodSignature.Length + (_thisType == null ? 0 : 1);
                 _safeReturnVariables = new bool[_locals.Length + argumentCount];
+                _storedAddresses = new int[_locals.Length];
                 for (int i = 0; i < _locals.Length; i++)
                     _safeReturnVariables[i] = _initLocals && (_locals[i].Type.IsByRef || _locals[i].Type.IsByRefLike);
                 for (int i = 0; i < argumentCount; i++)
@@ -1490,6 +1492,26 @@ namespace Internal.IL
             }
         }
 
+        // A byref local that only ever holds the address of one by-ref-like variable stands for that variable. When it can
+        // hold something else too, a write through it reaches an unknown variable.
+        void TrackStoredAddress(int local, StackValue value)
+        {
+            int stored = _storedAddresses[local];
+            int address = value.ByRefLikeVariableIndex >= 0 ? value.ByRefLikeVariableIndex + 1 : -1;
+            if (stored == address)
+                return;
+
+            if (stored != 0)
+            {
+                InvalidateReturnVariable(value);
+                if (stored > 0)
+                    InvalidateReturnVariable(stored - 1);
+                address = -1;
+            }
+            _storedAddresses[local] = address;
+            _returnLifetimeChanged |= stored > 0 || address > 0;
+        }
+
         int GetReturnVariableIndex(int index, bool argument) => argument ? _locals.Length + index : index;
 
         // Whether the value refers to no storage of this method. The address of a tracked by-ref-like variable stands
@@ -1553,6 +1575,8 @@ namespace Internal.IL
             var stackValue = StackValue.CreateFromType(varType);
             if (_safeReturnVariables != null && _safeReturnVariables[GetReturnVariableIndex(index, argument)])
                 stackValue.SetIsPermanentHome();
+            if (!argument && _storedAddresses != null && _storedAddresses[index] > 0)
+                stackValue.SetByRefLikeVariableIndex(_storedAddresses[index] - 1);
             if (index == 0 && argument && _thisType != null)
             {
                 Debug.Assert(varType == _thisType);
@@ -1566,12 +1590,16 @@ namespace Internal.IL
         {
             var varType = GetVarType(index, argument);
 
-            var value = Pop();
+            var value = Pop(allowByRefLikeVariableAddress: true);
 
             if (_trackObjCtorState && !_isThisInitialized)
                 Check(index != 0 || !argument, VerifierError.ThisUninitStore);
 
             CheckIsAssignable(value, StackValue.CreateFromType(varType));
+            if (!argument && varType.IsByRef && _storedAddresses != null)
+                TrackStoredAddress(index, value);
+            else
+                InvalidateReturnVariable(value);
             if (!value.IsPermanentHome)
                 InvalidateReturnVariable(GetReturnVariableIndex(index, argument));
         }

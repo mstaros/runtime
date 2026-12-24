@@ -25,6 +25,7 @@
         Reject comparisons of a 64-bit integer with a 32-bit integer in either operand order.
         Accept the TypeSpec that C# compilers write for the unmanaged constraint.
         Accept returned by-ref-like values, such as spans, that refer only to arguments of the method, or that a call built from operands that are safe to return.
+        Accept them also when the address of the returned variable is passed to a call through a managed-reference local.
     </PackageReleaseNotes>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <!-- Local publication builds no debug symbols, which would leave the symbol package empty (NU5017). -->
