@@ -35,4 +35,80 @@
         pop
         ret
     }
+
+    .method static public hidebysig void Comparison.SameObjRefType_Valid(string a, string b) cil managed
+    {
+        ldarg.0
+        ldarg.1
+        ceq
+        pop
+        ldarg.0
+        ldarg.1
+        beq.s     lbl_ret
+    lbl_ret:
+        ret
+    }
+
+    .method static public hidebysig void Comparison.OrderSameObjRefType_Invalid_StackUnexpected(string a, string b) cil managed
+    {
+        ldarg.0
+        ldarg.1
+        clt
+        pop
+        ret
+    }
+
+    .method static public hidebysig void Comparison.SameEnumType_Valid(valuetype [System.Runtime]System.DayOfWeek a, valuetype [System.Runtime]System.DayOfWeek b) cil managed
+    {
+        ldarg.0
+        ldarg.1
+        ceq
+        pop
+        ret
+    }
+
+    .method static public hidebysig void Comparison.SameNativeInt_Valid(native int a, native int b) cil managed
+    {
+        ldarg.0
+        ldarg.1
+        ceq
+        pop
+        ret
+    }
+
+    .method static public hidebysig void Comparison.SameValueType_Invalid_StackUnexpected(valuetype [System.Runtime]System.Decimal a, valuetype [System.Runtime]System.Decimal b) cil managed
+    {
+        ldarg.0
+        ldarg.1
+        ceq
+        pop
+        ret
+    }
+
+    .method static public hidebysig void Comparison.SameNullable_Invalid_StackUnexpected(valuetype [System.Runtime]System.Nullable`1<int32> a, valuetype [System.Runtime]System.Nullable`1<int32> b) cil managed
+    {
+        ldarg.0
+        ldarg.1
+        ceq
+        pop
+        ret
+    }
+
+    .method static public hidebysig void Comparison.BranchOnSameValueType_Invalid_StackUnexpected(valuetype [System.Runtime]System.Decimal a, valuetype [System.Runtime]System.Decimal b) cil managed
+    {
+        ldarg.0
+        ldarg.1
+        beq.s     lbl_ret
+    lbl_ret:
+        ret
+    }
+
+    .method static public hidebysig void Comparison.SameGenericParameter_Invalid_StackUnexpected<T>(!!T a, !!T b) cil managed
+    {
+        ldarg.0
+        ldarg.1
+        ceq
+        pop
+        ret
+    }
 }
