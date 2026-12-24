@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="MSBuildCacheEnabled">
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <PlatformTarget>AnyCPU</PlatformTarget>
@@ -24,6 +24,8 @@
         Reject comparisons of two values of the same value type, and ordering comparisons of two objects of the same type.
     </PackageReleaseNotes>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <!-- CSharpMpc builds: their project cache plugin would run inside the static graph restore, which then restores nothing. -->
+    <MSBuildCacheEnabled Condition="'$(ExcludeRestorePackageImports)' == 'true'">false</MSBuildCacheEnabled>
   </PropertyGroup>
   <Import Project="ILVerification.projitems" />
 
