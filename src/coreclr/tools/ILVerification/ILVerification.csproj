@@ -24,6 +24,8 @@
         Reject comparisons of two values of the same value type, and ordering comparisons of two objects of the same type.
     </PackageReleaseNotes>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <!-- Local publication builds no debug symbols, which would leave the symbol package empty (NU5017). -->
+    <IncludeSymbols Condition="'$(DebugType)' == 'none'">false</IncludeSymbols>
     <!-- CSharpMpc builds: their project cache plugin would run inside the static graph restore, which then restores nothing. -->
     <MSBuildCacheEnabled Condition="'$(ExcludeRestorePackageImports)' == 'true'">false</MSBuildCacheEnabled>
   </PropertyGroup>
