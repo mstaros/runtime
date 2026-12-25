@@ -17,6 +17,11 @@
         ret
     }
 
+    .method static public hidebysig void SpanMethod(valuetype [System.Runtime]System.Span`1<int32> s) cil managed
+    {
+        ret
+    }
+
     .method static public hidebysig void Readonly.Ldelema_Valid() cil managed 
     {
         .locals init (int32[] V_0)
@@ -116,6 +121,14 @@
     {
         tail.
         call        void PrefixTestsType::StaticMethod()
+        ret
+    }
+
+    .method static public hidebysig void Tail.ByRefLikeArgument_Invalid_TailByRef(valuetype [System.Runtime]System.Span`1<int32> s) cil managed
+    {
+        ldarg.0
+        tail.
+        call        void PrefixTestsType::SpanMethod(valuetype [System.Runtime]System.Span`1<int32>)
         ret
     }
 

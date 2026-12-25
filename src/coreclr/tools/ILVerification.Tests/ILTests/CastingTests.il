@@ -352,6 +352,14 @@
         ret
     }
 
+    .method public static void Casting.BoxByRefLike_Invalid_BoxByRef(valuetype [System.Runtime]System.ReadOnlySpan`1<char> s) cil managed
+    {
+        ldarg.0
+        box     valuetype [System.Runtime]System.ReadOnlySpan`1<char>
+        pop
+        ret
+    }
+
     .method public static void Casting.BoxToUnsatisfiedConstraint_Invalid_UnsatisfiedBoxOperand(class GenericTypeWithConstrained<class [System.Runtime]System.Object> c) cil managed
     {
         ldarg.0

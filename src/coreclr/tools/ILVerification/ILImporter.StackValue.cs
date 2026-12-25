@@ -709,12 +709,7 @@ namespace Internal.IL
 
         bool IsByRefLike(StackValue value)
         {
-            if (value.Kind == StackValueKind.ByRef)
-                return true;
-
-            // TODO: Check for other by-ref like types Slice<T>, ArgIterator, TypedReference
-
-            return false;
+            return value.Kind == StackValueKind.ByRef || (value.Kind == StackValueKind.ValueType && value.Type.IsByRefLike);
         }
     }
 }

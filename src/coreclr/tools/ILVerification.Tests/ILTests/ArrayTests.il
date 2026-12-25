@@ -88,4 +88,21 @@
         stloc.1
         ret
     }
+
+    .method public hidebysig instance void NewArray.ByRefLikeElement_Invalid_ArrayByRef() cil managed
+    {
+        ldc.i4.1
+        newarr      valuetype [System.Runtime]System.Span`1<int32>
+        pop
+        ret
+    }
+
+    .method public hidebysig instance void NewArray.MultiDimensionalByRefLikeElement_Invalid_ArrayByRef() cil managed
+    {
+        ldc.i4.1
+        ldc.i4.1
+        newobj      instance void valuetype [System.Runtime]System.Span`1<int32>[0..., 0...]::.ctor(int32, int32)
+        pop
+        ret
+    }
 }
