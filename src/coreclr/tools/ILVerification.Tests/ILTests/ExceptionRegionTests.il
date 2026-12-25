@@ -47,6 +47,70 @@
         ret
     }
 
+    .method public instance void ExceptionRegion.FilterInFinally_Valid() cil managed
+    {
+        .try
+        {
+            nop
+            leave   EndTryFinally
+        }
+        finally
+        {
+            .try
+            {
+                nop
+                leave   EndFinally
+            }
+            filter
+            {
+                isinst  [System.Runtime]System.InvalidOperationException
+                ldnull
+                cgt.un
+                endfilter
+            }
+            {
+                pop
+                leave   EndFinally
+            }
+        EndFinally:
+            endfinally
+        }
+    EndTryFinally:
+        ret
+    }
+
+    .method public instance void ExceptionRegion.FilterInCatchStartsWithObject_Invalid_StackUnexpected() cil managed
+    {
+        .try
+        {
+            nop
+            leave   MethodEnd
+        }
+        catch [System.Runtime]System.InvalidOperationException
+        {
+            pop
+            .try
+            {
+                nop
+                leave   MethodEnd
+            }
+            filter
+            {
+                // The filter gets an object, not the exception type of the outer catch.
+                callvirt instance string [System.Runtime]System.Exception::get_Message()
+                ldnull
+                cgt.un
+                endfilter
+            }
+            {
+                pop
+                leave   MethodEnd
+            }
+        }
+    MethodEnd:
+        ret
+    }
+
     .method public instance void Leave.ToSameFilter_Valid() cil managed
     {
         .try

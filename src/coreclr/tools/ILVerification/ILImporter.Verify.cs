@@ -1383,13 +1383,14 @@ namespace Internal.IL
             if (basicBlock.FilterStart || basicBlock.HandlerStart)
             {
                 ExceptionRegion r;
-                if (basicBlock.HandlerIndex.HasValue)
-                {
-                    r = _exceptionRegions[basicBlock.HandlerIndex.Value];
-                }
-                else if (basicBlock.FilterIndex.HasValue)
+                // A filter can lie inside the handler of another region, which then is the block's handler.
+                if (basicBlock.FilterStart && basicBlock.FilterIndex.HasValue)
                 {
                     r = _exceptionRegions[basicBlock.FilterIndex.Value];
+                }
+                else if (basicBlock.HandlerIndex.HasValue)
+                {
+                    r = _exceptionRegions[basicBlock.HandlerIndex.Value];
                 }
                 else
                 {
