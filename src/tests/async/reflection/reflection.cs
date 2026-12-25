@@ -578,6 +578,24 @@ public class Async2Reflection
         GC.KeepAlive(calleeDelegate);
     }
 
+    // Each facade runs its own async body, however many methods there are. A MethodDesc keeps only the low 12 bits of a token.
+    [ConditionalFact(typeof(Async2Reflection), nameof(IsRuntimeAsyncDynamicMethodSupported))]
+    public static void DynamicMethod_SetImplementationFlags_Async_ThousandsOfMethods()
+    {
+        var methods = new Func<Task<int>, Task<int>>[4200];
+        for (int i = 0; i < methods.Length; i++)
+        {
+            DynamicMethod method = CreateAsyncDynamicMethod("DynamicAsyncMethod" + i, typeof(Task<int>), new Type[] { typeof(Task<int>) });
+            EmitAwaitInt32Add(method.GetILGenerator(), typeof(Task<>), i);
+            methods[i] = method.CreateDelegate<Func<Task<int>, Task<int>>>();
+        }
+
+        foreach (int i in Enumerable.Range(0, 200).Concat(Enumerable.Range(4000, 200)))
+        {
+            Assert.Equal(i, methods[i](Task.FromResult(0)).GetAwaiter().GetResult());
+        }
+    }
+
     [ConditionalFact(typeof(Async2Reflection), nameof(IsRuntimeAsyncDynamicMethodSupported))]
     public static void DynamicMethod_SetImplementationFlags_Async_PropagatesAwaitException()
     {

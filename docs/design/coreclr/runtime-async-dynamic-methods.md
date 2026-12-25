@@ -47,13 +47,13 @@ A runtime-async dynamic method is represented by two `DynamicMethodDesc` instanc
 1. **Ordinary facade** — keeps the public Task/ValueTask-returning signature and is marked `ReturnsTaskOrValueTask | Thunk`.
 2. **Async body** — uses the unwrapped return signature and is marked `AsyncCall | IsAsyncVariant`, with `IsAsyncVariantForValueTask` when applicable.
 
-The pair shares one synthetic `mdMethodDef` token and one module. The token does not name a metadata row; it is a bounded identity used by the existing ordinary/async variant lookup. Synthetic RIDs are allocated under the dynamic-method-table lock and are capped at the 24-bit MethodDef RID limit. Exhaustion fails with `OverflowException` before descriptor checkout, wraparound, or collision. Ordinary non-async dynamic methods continue to use `mdMethodDefNil`.
+The resolvers of the two descriptors point to each other (`LCGMethodResolver::GetPairedMethod`). Both descriptors have the token `mdMethodDefNil`, as ordinary dynamic methods do. A synthetic token cannot identify the pair: a `MethodDesc` stores only the low 12 bits of its token and takes the rest from its chunk, which many dynamic methods share.
 
 The emitted IL and managed resolver belong to the async body. The ordinary facade receives a separate resolver handle because either descriptor may be queried or JITed independently, but the pair represents one managed `DynamicMethod` lifetime.
 
 ## JIT and ABI behavior
 
-Variant lookup uses the shared module/token identity plus `AsyncVariantLookup`. The ordinary facade's synthetic thunk calls the async body using the runtime-async calling convention. When the async body is compiled, the EE supplies the emitted dynamic IL through its resolver and sets the runtime-async method options expected by the JIT.
+Variant lookup (`MethodTable::GetParallelMethodDesc`) of a dynamic method returns the paired descriptor if it matches the `AsyncVariantLookup`. The ordinary facade's synthetic thunk calls the async body using the runtime-async calling convention. When the async body is compiled, the EE supplies the emitted dynamic IL through its resolver and sets the runtime-async method options expected by the JIT.
 
 The runtime-async ABI adds the continuation input/output used by suspension and resumption. Non-async callers enter through the ordinary Task/ValueTask facade. Async-aware callers can resolve and call the async body directly. Await recognition, context handling, continuation layout, exception propagation, and return-value transport remain the responsibilities described by the general runtime-async specification and code-generator contract.
 
@@ -102,7 +102,7 @@ The metadata-backed IL verifier treats `MethodImplAttributes.Async` as semantic 
 
 A method marked `Async` with another public return type is invalid. A method without the `Async` bit retains the ordinary ECMA-335 return-stack rule and must return a value assignable to its declared return type.
 
-A live `DynamicMethod` cannot be passed directly to ILVerify. It has no metadata row or persisted PE image, and the synthetic MethodDef token used internally by the runtime is not a token in user-visible metadata. Static verification of dynamically emitted runtime-async IL therefore requires a metadata-backed verification image containing an equivalent method signature, implementation flags, local signature, exception regions, and IL body.
+A live `DynamicMethod` cannot be passed directly to ILVerify. It has no metadata row or persisted PE image. Static verification of dynamically emitted runtime-async IL therefore requires a metadata-backed verification image containing an equivalent method signature, implementation flags, local signature, exception regions, and IL body.
 
 The verification image is a surrogate for the IL producer contract. It validates that the producer emitted statically valid runtime-async IL, but it does not validate the paired `DynamicMethodDesc` representation, runtime-async JIT transformation, suspension behavior, descriptor lifetime, or reflection normalization. Those remain owned by the managed library and CoreCLR execution tests described below.
 
@@ -136,7 +136,7 @@ This reduces descriptors per chunk compared with an ordinary-only layout. The cu
 
 ## Verification ownership
 
-Managed library tests cover the public API, flag normalization, reflection behavior, bake immutability, and Mono gating. CoreCLR runtime tests cover Task and ValueTask execution, `DynamicILInfo`, multiple awaits, exceptions and cancellation, dynamic-to-dynamic awaits, RID exhaustion, construction rollback, forced finalization and pair reuse, portable-entrypoint cleanup, profiler callbacks, and EventPipe load/unload identity.
+Managed library tests cover the public API, flag normalization, reflection behavior, bake immutability, and Mono gating. CoreCLR runtime tests cover Task and ValueTask execution, `DynamicILInfo`, multiple awaits, exceptions and cancellation, dynamic-to-dynamic awaits, thousands of live methods, construction rollback, forced finalization and pair reuse, portable-entrypoint cleanup, profiler callbacks, and EventPipe load/unload identity.
 
 Portable-entrypoint cleanup is a CoreCLR WASM-specific execution test because `FEATURE_PORTABLE_ENTRYPOINTS` is enabled for that target. Its test-only configuration marks both descriptors pending, forces pair finalization, and rejects either descriptor if it reaches the free-list checkout path with stale pending state.
 
