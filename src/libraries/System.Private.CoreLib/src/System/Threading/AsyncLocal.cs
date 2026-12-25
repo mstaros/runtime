@@ -46,6 +46,10 @@ namespace System.Threading
             }
         }
 
+#if CORECLR
+        bool IAsyncLocal.HasCheckpointChangeHandler => _valueChangedHandler != null;
+#endif
+
         void IAsyncLocal.OnValueChanged(object? previousValueObj, object? currentValueObj, bool contextChanged)
         {
             Debug.Assert(_valueChangedHandler is not null);
@@ -58,6 +62,9 @@ namespace System.Threading
     /// <summary>Interface to allow non-generic code in ExecutionContext to call into the generic <see cref="AsyncLocal{T}"/> type.</summary>
     internal interface IAsyncLocal
     {
+#if CORECLR
+        bool HasCheckpointChangeHandler { get; }
+#endif
         void OnValueChanged(object? previousValue, object? currentValue, bool contextChanged);
     }
 
@@ -92,6 +99,9 @@ namespace System.Threading
     {
         bool TryGetValue(IAsyncLocal key, out object? value);
         IAsyncLocalValueMap Set(IAsyncLocal key, object? value, bool treatNullValueAsNonexistent);
+#if CORECLR
+        void VisitCheckpointValues(Action<object, object?> visit);
+#endif
     }
 
     /// <summary>Utility functions for getting/creating instances of IAsyncLocalValueMap</summary>
@@ -119,6 +129,12 @@ namespace System.Threading
         // Instance without any key/value pairs.  Used as a singleton/
         private sealed class EmptyAsyncLocalValueMap : IAsyncLocalValueMap
         {
+#if CORECLR
+            public void VisitCheckpointValues(Action<object, object?> visit)
+            {
+            }
+#endif
+
             public IAsyncLocalValueMap Set(IAsyncLocal key, object? value, bool treatNullValueAsNonexistent)
             {
                 // If the value isn't null or a null value may not be treated as nonexistent, then create a new one-element map
@@ -139,6 +155,13 @@ namespace System.Threading
         private sealed class OneElementAsyncLocalValueMap : IAsyncLocalValueMap
         {
             private readonly KeyValuePair<IAsyncLocal, object?> _item0;
+
+#if CORECLR
+            public void VisitCheckpointValues(Action<object, object?> visit)
+            {
+                visit(_item0.Key, _item0.Value);
+            }
+#endif
 
             public OneElementAsyncLocalValueMap(KeyValuePair<IAsyncLocal, object?> item0)
             {
@@ -186,6 +209,14 @@ namespace System.Threading
         {
             private readonly KeyValuePair<IAsyncLocal, object?> _item0;
             private readonly KeyValuePair<IAsyncLocal, object?> _item1;
+
+#if CORECLR
+            public void VisitCheckpointValues(Action<object, object?> visit)
+            {
+                visit(_item0.Key, _item0.Value);
+                visit(_item1.Key, _item1.Value);
+            }
+#endif
 
             public TwoElementAsyncLocalValueMap(
                 KeyValuePair<IAsyncLocal, object?> item0,
@@ -244,6 +275,15 @@ namespace System.Threading
             private readonly KeyValuePair<IAsyncLocal, object?> _item0;
             private readonly KeyValuePair<IAsyncLocal, object?> _item1;
             private readonly KeyValuePair<IAsyncLocal, object?> _item2;
+
+#if CORECLR
+            public void VisitCheckpointValues(Action<object, object?> visit)
+            {
+                visit(_item0.Key, _item0.Value);
+                visit(_item1.Key, _item1.Value);
+                visit(_item2.Key, _item2.Value);
+            }
+#endif
 
             public ThreeElementAsyncLocalValueMap(
                 KeyValuePair<IAsyncLocal, object?> item0,
@@ -312,6 +352,16 @@ namespace System.Threading
             private readonly KeyValuePair<IAsyncLocal, object?> _item1;
             private readonly KeyValuePair<IAsyncLocal, object?> _item2;
             private readonly KeyValuePair<IAsyncLocal, object?> _item3;
+
+#if CORECLR
+            public void VisitCheckpointValues(Action<object, object?> visit)
+            {
+                visit(_item0.Key, _item0.Value);
+                visit(_item1.Key, _item1.Value);
+                visit(_item2.Key, _item2.Value);
+                visit(_item3.Key, _item3.Value);
+            }
+#endif
 
             public FourElementAsyncLocalValueMap(
                 KeyValuePair<IAsyncLocal, object?> item0,
@@ -392,6 +442,16 @@ namespace System.Threading
                 Debug.Assert(keyValues.Length is >= 5 and <= MaxMultiElements);
                 _keyValues = keyValues;
             }
+
+#if CORECLR
+            public void VisitCheckpointValues(Action<object, object?> visit)
+            {
+                foreach (KeyValuePair<IAsyncLocal, object?> entry in _keyValues)
+                {
+                    visit(entry.Key, entry.Value);
+                }
+            }
+#endif
 
             public IAsyncLocalValueMap Set(IAsyncLocal key, object? value, bool treatNullValueAsNonexistent)
             {
@@ -479,6 +539,16 @@ namespace System.Threading
         /// <summary>Instance with any number of key/value pairs.</summary>
         private sealed class ManyElementAsyncLocalValueMap : Dictionary<IAsyncLocal, object?>, IAsyncLocalValueMap
         {
+#if CORECLR
+            public void VisitCheckpointValues(Action<object, object?> visit)
+            {
+                foreach (KeyValuePair<IAsyncLocal, object?> entry in this)
+                {
+                    visit(entry.Key, entry.Value);
+                }
+            }
+#endif
+
             public ManyElementAsyncLocalValueMap(int capacity) : base(capacity) { }
 
             public IAsyncLocalValueMap Set(IAsyncLocal key, object? value, bool treatNullValueAsNonexistent)

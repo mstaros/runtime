@@ -376,6 +376,24 @@ namespace System.Globalization
             }
         }
 
+#if CORECLR
+        internal static (string Culture, string UICulture) GetCheckpointCultureNames(IAsyncLocalValueMap? values,
+            out IAsyncLocal? cultureLocal, out IAsyncLocal? uiCultureLocal)
+        {
+            // The capture thread may have a different culture from the parked frame.
+            cultureLocal = s_asyncLocalCurrentCulture;
+            uiCultureLocal = s_asyncLocalCurrentUICulture;
+            object? culture = null;
+            object? uiCulture = null;
+            if (cultureLocal != null)
+                values?.TryGetValue(cultureLocal, out culture);
+            if (uiCultureLocal != null)
+                values?.TryGetValue(uiCultureLocal, out uiCulture);
+            return (((CultureInfo?)culture ?? s_DefaultThreadCurrentCulture ?? s_userDefaultCulture ?? InitializeUserDefaultCulture()).Name,
+                ((CultureInfo?)uiCulture ?? s_DefaultThreadCurrentUICulture ?? UserDefaultUICulture).Name);
+        }
+#endif
+
         public static CultureInfo CurrentUICulture
         {
             get

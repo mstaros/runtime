@@ -16,6 +16,12 @@
       <method name="InitializeCheckpointTypedOutcome" />
       <!-- Host checkpoint entry points, bound by name by the script platform. -->
       <method name="GetCheckpointContractVersion" />
+      <method name="GetCheckpointHashFreeCount" />
+      <method name="GetCheckpointContextValues" />
+      <method name="FindCheckpointAsyncLocalField" />
+      <method name="IsCheckpointAsyncLocalField" />
+      <method name="ReadCheckpointStaticReference" />
+      <method name="BuildCheckpointContext" />
       <method name="CaptureCheckpoint" />
       <method name="CaptureVoidCheckpoint" />
       <method name="ValidateCheckpoint" />

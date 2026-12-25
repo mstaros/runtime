@@ -783,6 +783,13 @@ namespace System.Runtime.CompilerServices
 
             internal override void ExecuteDirectly(Thread? threadPoolThread)
             {
+#if CORECLR
+                if (m_checkpointNotificationFailure != null)
+                {
+                    DispatchWithCheckpointNotifications();
+                    return;
+                }
+#endif
                 DispatchContinuations();
             }
 
@@ -921,7 +928,7 @@ namespace System.Runtime.CompilerServices
                 }
                 catch (Exception ex)
                 {
-                    Task.ThrowAsync(ex, targetContext: null);
+                    ReportAsyncAwaiterFailure(ex);
                 }
 
                 return false;
@@ -951,6 +958,66 @@ namespace System.Runtime.CompilerServices
             {
             }
 #pragma warning restore CA1822
+
+            private Exception? CheckpointNotificationError
+            {
+                get
+                {
+#if CORECLR
+                    if (m_checkpointNotificationFailure is { IsCompletedSuccessfully: true } failure)
+                        return failure.Result;
+#endif
+                    return null;
+                }
+            }
+
+            private void ThrowCheckpointNotificationError()
+            {
+                if (CheckpointNotificationError is { } error)
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);
+            }
+
+            private bool TryCompleteDispatch(Exception? error)
+            {
+                if (error == null)
+                    return TrySetResult(m_result);
+
+                // Tail of AsyncTaskMethodBuilderT.SetException
+                return error is OperationCanceledException canceled
+                    ? TrySetCanceled(canceled.CancellationToken, canceled) : TrySetException(error);
+            }
+
+            private unsafe void CompleteDispatch(ref RuntimeAsyncAwaitState state, ref AsyncContexts contexts,
+                ref AsyncDispatcherInfo* dispatcher, AsyncDispatcherInfo* previous, Exception? error)
+            {
+                bool completed = false;
+#if CORECLR
+                // Switching back can invoke a handler belonging to this same restore.
+                bool deferCompletion = m_checkpointNotificationFailure != null;
+                if (!deferCompletion)
+#endif
+                    completed = TryCompleteDispatch(error);
+
+                contexts.Pop(state.CurrentThread!);
+                state.Pop();
+                dispatcher = previous;
+
+#if CORECLR
+                if (deferCompletion)
+                    completed = TryCompleteDispatch(CheckpointNotificationError ?? error);
+#endif
+                if (!completed)
+                    ThrowHelper.ThrowInvalidOperationException(ExceptionResource.TaskT_TransitionToFinal_AlreadyCompleted);
+            }
+
+            private static void ReportAsyncAwaiterFailure(Exception error)
+            {
+#if CORECLR
+                if (ExecutionContext.TryReportCheckpointRead(error))
+                    return;
+#endif
+                Task.ThrowAsync(error, targetContext: null);
+            }
 
             [StackTraceHidden]
             // Diagnostic tooling depends on this name when classifying async callstack frames.
@@ -998,6 +1065,7 @@ namespace System.Runtime.CompilerServices
                         {
                             RestoreExecutionContext(awaitState.CurrentThread, execContext);
                         }
+                        ThrowCheckpointNotificationError();
 
                         ref byte resultLoc = ref nextContinuation != null ? ref nextContinuation.GetResultStorageOrNull() : ref GetResultStorage();
 
@@ -1013,26 +1081,18 @@ namespace System.Runtime.CompilerServices
                             refDispatcherInfo = asyncDispatcherInfo.Next;
                             return;
                         }
+                        ThrowCheckpointNotificationError();
                     }
                     catch (Exception ex)
                     {
                         uint unwindedFrames = 1; // Count current frame.
-                        Continuation? handlerContinuation = UnwindToPossibleHandler(asyncDispatcherInfo.NextContinuation, ex, ref unwindedFrames);
+                        Exception? notificationError = CheckpointNotificationError;
+                        Continuation? handlerContinuation = notificationError == null
+                            ? UnwindToPossibleHandler(asyncDispatcherInfo.NextContinuation, ex, ref unwindedFrames) : null;
+                        ex = notificationError ?? ex;
                         if (handlerContinuation == null)
                         {
-                            // Tail of AsyncTaskMethodBuilderT.SetException
-                            bool successfullySet = ex is OperationCanceledException oce ?
-                                TrySetCanceled(oce.CancellationToken, oce) :
-                                TrySetException(ex);
-
-                            contexts.Pop(awaitState.CurrentThread!);
-                            awaitState.Pop();
-                            refDispatcherInfo = asyncDispatcherInfo.Next;
-
-                            if (!successfullySet)
-                            {
-                                ThrowHelper.ThrowInvalidOperationException(ExceptionResource.TaskT_TransitionToFinal_AlreadyCompleted);
-                            }
+                            CompleteDispatch(ref awaitState, ref contexts, ref refDispatcherInfo, asyncDispatcherInfo.Next, ex);
 
                             return;
                         }
@@ -1043,16 +1103,7 @@ namespace System.Runtime.CompilerServices
 
                     if (asyncDispatcherInfo.NextContinuation == null)
                     {
-                        bool successfullySet = TrySetResult(m_result);
-
-                        contexts.Pop(awaitState.CurrentThread!);
-                        awaitState.Pop();
-                        refDispatcherInfo = asyncDispatcherInfo.Next;
-
-                        if (!successfullySet)
-                        {
-                            ThrowHelper.ThrowInvalidOperationException(ExceptionResource.TaskT_TransitionToFinal_AlreadyCompleted);
-                        }
+                        CompleteDispatch(ref awaitState, ref contexts, ref refDispatcherInfo, asyncDispatcherInfo.Next, error: null);
 
                         return;
                     }
@@ -1121,6 +1172,7 @@ namespace System.Runtime.CompilerServices
                         {
                             RestoreExecutionContext(awaitState.CurrentThread, execContext);
                         }
+                        ThrowCheckpointNotificationError();
 
                         ref byte resultLoc = ref nextContinuation != null ? ref nextContinuation.GetResultStorageOrNull() : ref GetResultStorage();
 
@@ -1140,29 +1192,21 @@ namespace System.Runtime.CompilerServices
                             return;
                         }
 
+                        ThrowCheckpointNotificationError();
                         RuntimeAsyncInstrumentationHelpers.CompleteRuntimeAsyncMethod(ref asyncDispatcherInfo, flags, curContinuation);
                     }
                     catch (Exception ex)
                     {
                         uint unwindedFrames = 1; // Count current frame.
-                        Continuation? handlerContinuation = UnwindToPossibleHandler(asyncDispatcherInfo.NextContinuation, ex, ref unwindedFrames);
+                        Exception? notificationError = CheckpointNotificationError;
+                        Continuation? handlerContinuation = notificationError == null
+                            ? UnwindToPossibleHandler(asyncDispatcherInfo.NextContinuation, ex, ref unwindedFrames) : null;
+                        ex = notificationError ?? ex;
                         if (handlerContinuation == null)
                         {
                             RuntimeAsyncInstrumentationHelpers.UnwindRuntimeAsyncMethodUnhandledException(ref asyncDispatcherInfo, flags, ex, curContinuation, unwindedFrames);
 
-                            // Tail of AsyncTaskMethodBuilderT.SetException
-                            bool successfullySet = ex is OperationCanceledException oce ?
-                                TrySetCanceled(oce.CancellationToken, oce) :
-                                TrySetException(ex);
-
-                            contexts.Pop(awaitState.CurrentThread!);
-                            awaitState.Pop();
-                            refDispatcherInfo = asyncDispatcherInfo.Next;
-
-                            if (!successfullySet)
-                            {
-                                ThrowHelper.ThrowInvalidOperationException(ExceptionResource.TaskT_TransitionToFinal_AlreadyCompleted);
-                            }
+                            CompleteDispatch(ref awaitState, ref contexts, ref refDispatcherInfo, asyncDispatcherInfo.Next, ex);
 
                             return;
                         }
@@ -1177,16 +1221,7 @@ namespace System.Runtime.CompilerServices
                     {
                         RuntimeAsyncInstrumentationHelpers.CompleteRuntimeAsyncContext(ref asyncDispatcherInfo, flags);
 
-                        bool successfullySet = TrySetResult(m_result);
-
-                        contexts.Pop(awaitState.CurrentThread!);
-                        awaitState.Pop();
-                        refDispatcherInfo = asyncDispatcherInfo.Next;
-
-                        if (!successfullySet)
-                        {
-                            ThrowHelper.ThrowInvalidOperationException(ExceptionResource.TaskT_TransitionToFinal_AlreadyCompleted);
-                        }
+                        CompleteDispatch(ref awaitState, ref contexts, ref refDispatcherInfo, asyncDispatcherInfo.Next, error: null);
 
                         return;
                     }
@@ -1268,7 +1303,7 @@ namespace System.Runtime.CompilerServices
                     }
                     catch (Exception ex)
                     {
-                        Task.ThrowAsync(ex, targetContext: null);
+                        ReportAsyncAwaiterFailure(ex);
                     }
 
                     return true;
@@ -1292,7 +1327,7 @@ namespace System.Runtime.CompilerServices
             private static readonly SendOrPostCallback s_postCallback = static state =>
             {
                 Debug.Assert(state is RuntimeAsyncTask<T>);
-                ((RuntimeAsyncTask<T>)state).DispatchContinuations();
+                ((RuntimeAsyncTask<T>)state).ExecuteDirectly(null);
             };
         }
 

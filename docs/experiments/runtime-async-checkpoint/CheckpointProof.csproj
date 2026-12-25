@@ -1,0 +1,36 @@
+<Project>
+  <!-- The standalone proof uses the SDK compiler and the runtime staged by run-proof.ps1. -->
+  <PropertyGroup>
+    <ImportDirectoryBuildProps>false</ImportDirectoryBuildProps>
+    <ImportDirectoryBuildTargets>false</ImportDirectoryBuildTargets>
+  </PropertyGroup>
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UseAppHost>false</UseAppHost>
+    <LangVersion>preview</LangVersion>
+    <Features>runtime-async=on</Features>
+    <Optimize>true</Optimize>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+    <DisableImplicitFrameworkReferences Condition="'$(CheckpointCoreRoot)' != ''">true</DisableImplicitFrameworkReferences>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="CheckpointProof.cs" />
+    <Compile Include="CheckpointProof.ExecutionContext.cs" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(CheckpointCoreRoot)' != ''">
+    <ProofAssembly Include="System.Private.CoreLib;System.Runtime;System.Console;System.Linq" />
+    <ProofAssembly Include="System.Reflection.Emit;System.Reflection.Emit.Lightweight;System.Reflection.Primitives" />
+    <ProofAssembly Include="System.Threading;System.Threading.Tasks;System.Collections;System.Runtime.Extensions;System.IO.FileSystem" />
+    <Reference Include="@(ProofAssembly->'$(CheckpointCoreRoot)/%(Identity).dll')" Private="false" />
+  </ItemGroup>
+
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+</Project>

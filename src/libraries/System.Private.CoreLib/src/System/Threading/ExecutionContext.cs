@@ -17,7 +17,7 @@ namespace System.Threading
     /// <summary>
     /// Manages the execution context for the current thread.
     /// </summary>
-    public sealed class ExecutionContext : IDisposable, ISerializable
+    public sealed partial class ExecutionContext : IDisposable, ISerializable
     {
         internal static readonly ExecutionContext Default = new ExecutionContext();
 #pragma warning disable CA1825, IDE0300 // Avoid unnecessary zero-length array allocations
@@ -376,6 +376,10 @@ namespace System.Threading
             // Collect Change Notifications
             IAsyncLocal[]? previousChangeNotifications = previousExecutionCtx?.m_localChangeNotifications;
             IAsyncLocal[]? nextChangeNotifications = nextExecutionCtx?.m_localChangeNotifications;
+#if CORECLR
+            bool checkpointChange = previousExecutionCtx?.m_localValues is CheckpointAsyncLocalValueMap ||
+                nextExecutionCtx?.m_localValues is CheckpointAsyncLocalValueMap;
+#endif
 
             // At least one side must have notifications
             Debug.Assert(previousChangeNotifications != null || nextChangeNotifications != null);
@@ -396,7 +400,7 @@ namespace System.Threading
 
                         if (previousValue != currentValue)
                         {
-                            local.OnValueChanged(previousValue, currentValue, contextChanged: true);
+                            NotifyContextChange(local, previousValue, currentValue);
                         }
                     }
 
@@ -412,7 +416,7 @@ namespace System.Threading
                                 nextExecutionCtx.m_localValues.TryGetValue(local, out object? currentValue);
                                 if (previousValue != currentValue)
                                 {
-                                    local.OnValueChanged(previousValue, currentValue, contextChanged: true);
+                                    NotifyContextChange(local, previousValue, currentValue);
                                 }
                             }
                         }
@@ -428,7 +432,7 @@ namespace System.Threading
                         previousExecutionCtx.m_localValues.TryGetValue(local, out object? previousValue);
                         if (previousValue != null)
                         {
-                            local.OnValueChanged(previousValue, null, contextChanged: true);
+                            NotifyContextChange(local, previousValue, null);
                         }
                     }
                 }
@@ -442,7 +446,7 @@ namespace System.Threading
                         nextExecutionCtx.m_localValues.TryGetValue(local, out object? currentValue);
                         if (currentValue != null)
                         {
-                            local.OnValueChanged(null, currentValue, contextChanged: true);
+                            NotifyContextChange(local, null, currentValue);
                         }
                     }
                 }
@@ -452,6 +456,27 @@ namespace System.Threading
                 Environment.FailFast(
                     SR.ExecutionContext_ExceptionInAsyncLocalNotification,
                     ex);
+            }
+
+            void NotifyContextChange(IAsyncLocal local, object? previous, object? current)
+            {
+#if CORECLR
+                if (checkpointChange)
+                {
+                    NotifyCheckpointContextChange(local, previous, current);
+                    return;
+                }
+                try
+                {
+#endif
+                    local.OnValueChanged(previous, current, contextChanged: true);
+#if CORECLR
+                }
+                catch (Exception ex) when (TryReportCheckpointRead(ex))
+                {
+                    // An ordinary handler entered a restored context. Continue notifying the other slots.
+                }
+#endif
             }
         }
 
@@ -472,8 +497,13 @@ namespace System.Threading
 
             Debug.Assert(!current.IsDefault);
             Debug.Assert(current.m_localValues != null, "Only the default context should have null, and we shouldn't be here on the default context");
-            current.m_localValues.TryGetValue(local, out object? value);
-            return value;
+            if (current.m_localValues.TryGetValue(local, out object? value))
+                return value;
+#if CORECLR
+            if (current.m_localValues is CheckpointAsyncLocalValueMap checkpoint)
+                return checkpoint.ReadNamedValue(local);
+#endif
+            return null;
         }
 
         internal static void SetLocalValue(IAsyncLocal local, object? newValue, bool needChangeNotifications)
@@ -490,9 +520,16 @@ namespace System.Threading
                 hadPreviousValue = current.m_localValues.TryGetValue(local, out previousValue);
             }
 
+            bool notifyValueChanged = needChangeNotifications;
             if (previousValue == newValue)
             {
+#if CORECLR
+                if (current?.m_localValues is not CheckpointAsyncLocalValueMap checkpoint || !checkpoint.HasName(local))
+                    return;
+                notifyValueChanged = false;
+#else
                 return;
+#endif
             }
 
             // Regarding 'treatNullValueAsNonexistent: !needChangeNotifications' below:
@@ -547,7 +584,7 @@ namespace System.Threading
                 null : // No values, return to Default context
                 new ExecutionContext(newValues, newChangeNotifications, isFlowSuppressed);
 
-            if (needChangeNotifications)
+            if (notifyValueChanged)
             {
                 local.OnValueChanged(previousValue, newValue, contextChanged: false);
             }

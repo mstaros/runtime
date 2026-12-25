@@ -12,8 +12,49 @@
 #include "common.h"
 #include "asynccontinuations.h"
 #include "dynamicmethod.h"
+#include "field.h"
+#ifdef FEATURE_METADATA_UPDATER
+#include "encee.h"
+#endif
 
 #ifndef DACCESS_COMPILE
+
+extern "C" void QCALLTYPE AsyncHelpers_GetCheckpointStaticReference(FieldDesc* field, QCall::ObjectHandleOnStack result)
+{
+    QCALL_CONTRACT;
+    BEGIN_QCALL;
+    GCX_COOP();
+
+    // Read only already-published GC storage. The reflection getter can start, or wait for, the .cctor.
+    // The managed caller holds the RtFieldInfo (and therefore its loader allocator) across this call.
+    if (field != nullptr && field->IsStatic() && !field->IsThreadStatic() && !field->IsRVA() &&
+        field->GetFieldType() == ELEMENT_TYPE_CLASS)
+    {
+        MethodTable* owner = field->GetEnclosingMethodTable();
+        if (!owner->HasInstantiation() && !owner->IsInitError() &&
+            (owner->IsClassInited() || owner->GetAuxiliaryData()->IsStaticDataAllocated()))
+        {
+            const BYTE* address = nullptr;
+#ifdef FEATURE_METADATA_UPDATER
+            if (field->IsEnCNew())
+            {
+                auto* module = static_cast<EditAndContinueModule*>(field->GetModule());
+                address = module->ResolveField(NULL, static_cast<EnCFieldDesc*>(field));
+            }
+            else
+#endif
+            {
+                BYTE* base = owner->GetGCStaticsBasePointer();
+                if (base != nullptr)
+                    address = base + field->GetOffset();
+            }
+            if (address != nullptr)
+                result.Set(ObjectToOBJECTREF(VolatileLoad(reinterpret_cast<Object* const*>(address))));
+        }
+    }
+
+    END_QCALL;
+}
 
 extern "C" INT32 QCALLTYPE AsyncHelpers_GetCheckpointPublicationStateForTesting(MethodDesc* method)
 {

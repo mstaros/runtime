@@ -10,6 +10,8 @@
 
 #include "qcall.h"
 
+extern "C" void QCALLTYPE AsyncHelpers_GetCheckpointStaticReference(FieldDesc* field, QCall::ObjectHandleOnStack result);
+
 extern "C" INT32 QCALLTYPE AsyncHelpers_GetCheckpointPublicationStateForTesting(MethodDesc* method);
 
 extern "C" void QCALLTYPE AsyncHelpers_GetCheckpointInfoForTesting(
