@@ -7948,6 +7948,12 @@ MethodDesc* MethodTable::GetParallelMethodDesc(MethodDesc* pDefMD, AsyncVariantL
     {
         return GetParallelMethodDesc(pDefMD);
     }
+    else if (pDefMD->IsLCGMethod())
+    {
+        // Dynamic methods have no token. The two descriptors of a runtime-async one know each other.
+        MethodDesc* pPairedMD = pDefMD->AsDynamicMethodDesc()->GetLCGMethodResolver()->GetPairedMethod();
+        return pPairedMD != NULL && pPairedMD->MatchesAsyncVariantLookup(asyncVariantLookup) ? pPairedMD : NULL;
+    }
     else
     {
         // Slow path for finding the matching async variant.

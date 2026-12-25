@@ -166,6 +166,8 @@ public:
     void GetEHInfo(unsigned EHnumber, CORINFO_EH_CLAUSE* clause);
 
     MethodDesc* GetDynamicMethod() { LIMITED_METHOD_CONTRACT; return m_pDynamicMethod; }
+    // The other descriptor of a runtime-async method: the async body for the facade, the facade for the body. NULL otherwise.
+    PTR_DynamicMethodDesc GetPairedMethod() { LIMITED_METHOD_DAC_CONTRACT; return m_pPairedMethod; }
     OBJECTREF GetManagedResolver();
     void SetManagedResolver(OBJECTHANDLE obj) { LIMITED_METHOD_CONTRACT; m_managedResolver = obj; }
     void** AllocateRecordCodePointer();
@@ -222,6 +224,7 @@ private:
     };
 
     DynamicMethodDesc* m_pDynamicMethod;
+    PTR_DynamicMethodDesc m_pPairedMethod;
     DynamicMethodTable* m_pDynamicMethodTable;
     OBJECTHANDLE m_managedResolver;
     BYTE* m_Code;
@@ -271,10 +274,6 @@ public:
 private:
     CrstExplicitInit m_Crst;
     DynamicMethodDesc *m_DynamicMethodList;
-    static constexpr DWORD MaxMethodRid = 0x00ffffff;
-
-    DWORD m_NextMethodRid;
-    DWORD m_MaxMethodRid;
     DWORD m_Used;
     DWORD m_MaxUsedDescriptors;
     DWORD m_ConstructionFailureStages;
@@ -303,7 +302,7 @@ private:
     void MakeMethodTable(AllocMemTracker *pamTracker);
     void AddMethodsToList();
     DynamicMethodDesc* GetFreeDynamicMethod();
-    void InitializeDynamicMethodDesc(DynamicMethodDesc* pNewMD, BYTE* psig, DWORD sigSize, PTR_CUTF8 name, mdMethodDef memberDef, AsyncMethodFlags asyncFlags, Signature asyncSig);
+    void InitializeDynamicMethodDesc(DynamicMethodDesc* pNewMD, BYTE* psig, DWORD sigSize, PTR_CUTF8 name, AsyncMethodFlags asyncFlags, Signature asyncSig);
 
 public:
     enum ConstructionFailureStage : DWORD

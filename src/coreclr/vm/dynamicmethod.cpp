@@ -81,8 +81,6 @@ void DynamicMethodTable::CreateDynamicMethodTable(DynamicMethodTable **ppLocatio
     pDynMT->m_Crst.Init(CrstDynamicMT);
     pDynMT->m_Module = pModule;
     pDynMT->m_pDomain = pDomain;
-    pDynMT->m_NextMethodRid = 0;
-    pDynMT->m_MaxMethodRid = CLRConfig::GetConfigValue(CLRConfig::INTERNAL_DynamicMethodMaxRid);
     pDynMT->m_Used = 0;
     pDynMT->m_MaxUsedDescriptors = CLRConfig::GetConfigValue(CLRConfig::INTERNAL_DynamicMethodMaxUsedDescriptors);
     pDynMT->m_ConstructionFailureStages = 0;
@@ -98,8 +96,6 @@ void DynamicMethodTable::CreateDynamicMethodTable(DynamicMethodTable **ppLocatio
         portableEntrypointCleanupTest.TryAsInteger(10, portableEntrypointCleanupTestEnabled) &&
         portableEntrypointCleanupTestEnabled != 0;
 #endif // FEATURE_PORTABLE_ENTRYPOINTS
-    if (pDynMT->m_MaxMethodRid > MaxMethodRid)
-        pDynMT->m_MaxMethodRid = MaxMethodRid;
     pDynMT->MakeMethodTable(&amt);
 
     if (*ppLocation) return;
@@ -280,7 +276,7 @@ DynamicMethodDesc* DynamicMethodTable::GetFreeDynamicMethod()
     return pNewMD;
 }
 
-void DynamicMethodTable::InitializeDynamicMethodDesc(DynamicMethodDesc* pNewMD, BYTE* psig, DWORD sigSize, PTR_CUTF8 name, mdMethodDef memberDef, AsyncMethodFlags asyncFlags, Signature asyncSig)
+void DynamicMethodTable::InitializeDynamicMethodDesc(DynamicMethodDesc* pNewMD, BYTE* psig, DWORD sigSize, PTR_CUTF8 name, AsyncMethodFlags asyncFlags, Signature asyncSig)
 {
     CONTRACTL
     {
@@ -300,7 +296,7 @@ void DynamicMethodTable::InitializeDynamicMethodDesc(DynamicMethodDesc* pNewMD, 
 
     pNewMD->SetStoredMethodSig((PCCOR_SIGNATURE)psig, sigSize);
     pNewMD->m_pszMethodName = name;
-    pNewMD->SetMemberDef(memberDef);
+    pNewMD->SetMemberDef(0);
     pNewMD->SetSlot(MethodTable::NO_SLOT);
     pNewMD->SetStatic();
     pNewMD->InitializeFlags(DynamicMethodDesc::FlagPublic
@@ -350,15 +346,6 @@ DynamicMethodDesc* DynamicMethodTable::GetDynamicMethod(BYTE *psig, DWORD sigSiz
     LOG((LF_BCL, LL_INFO10000, "Level4 - Getting DynamicMethod\n"));
 
     bool isRuntimeAsync = IsMiAsync(implFlags) && asyncSigSize > 0;
-    mdMethodDef memberDef = mdMethodDefNil;
-    if (isRuntimeAsync)
-    {
-        LockHolder lh(this);
-        if (m_NextMethodRid >= m_MaxMethodRid)
-            COMPlusThrow(kOverflowException);
-
-        memberDef = TokenFromRid(++m_NextMethodRid, mdtMethodDef);
-    }
 
     DynamicMethodDesc *pNewMD = GetFreeDynamicMethod();
     _ASSERTE(pNewMD != NULL);
@@ -376,13 +363,15 @@ DynamicMethodDesc* DynamicMethodTable::GetDynamicMethod(BYTE *psig, DWORD sigSiz
         if (isAsyncValueTask)
             asyncVariantFlags |= AsyncMethodFlags::IsAsyncVariantForValueTask;
 
-        InitializeDynamicMethodDesc(pAsyncMD, pAsyncSig, asyncSigSize, asyncName, memberDef, asyncVariantFlags, Signature(pAsyncSig, asyncSigSize));
-        InitializeDynamicMethodDesc(pNewMD, psig, sigSize, name, memberDef, AsyncMethodFlags::ReturnsTaskOrValueTask | AsyncMethodFlags::Thunk, Signature());
+        InitializeDynamicMethodDesc(pAsyncMD, pAsyncSig, asyncSigSize, asyncName, asyncVariantFlags, Signature(pAsyncSig, asyncSigSize));
+        InitializeDynamicMethodDesc(pNewMD, psig, sigSize, name, AsyncMethodFlags::ReturnsTaskOrValueTask | AsyncMethodFlags::Thunk, Signature());
+        pNewMD->GetLCGMethodResolver()->m_pPairedMethod = pAsyncMD;
+        pAsyncMD->GetLCGMethodResolver()->m_pPairedMethod = pNewMD;
         asyncMethodBackout.SuppressRelease();
     }
     else
     {
-        InitializeDynamicMethodDesc(pNewMD, psig, sigSize, name, memberDef, AsyncMethodFlags::None, Signature());
+        InitializeDynamicMethodDesc(pNewMD, psig, sigSize, name, AsyncMethodFlags::None, Signature());
     }
 
 #ifdef FEATURE_PORTABLE_ENTRYPOINTS
@@ -1034,15 +1023,8 @@ DynamicMethodDesc* DynamicMethodDesc::GetPairedLCGMethodNoCreate()
 {
     WRAPPER_NO_CONTRACT;
 
-    if (!IsAsyncThunkMethod())
-        return NULL;
-
-    MethodDesc* pPairedMethod = IsAsyncMethod() ? GetOrdinaryVariantNoCreate() : GetAsyncVariantNoCreate();
-    if (pPairedMethod == NULL || pPairedMethod == this || !pPairedMethod->IsDynamicMethod())
-        return NULL;
-
-    DynamicMethodDesc* pPairedDynamicMethod = pPairedMethod->AsDynamicMethodDesc();
-    return pPairedDynamicMethod->IsLCGMethod() ? pPairedDynamicMethod : NULL;
+    // The facade owns its async body.
+    return IsLCGMethod() && IsAsyncThunkMethod() ? GetLCGMethodResolver()->GetPairedMethod() : NULL;
 }
 
 bool DynamicMethodDesc::TryDestroy()
@@ -1155,6 +1137,7 @@ void LCGMethodResolver::Reset()
     m_pJumpStubCache        = NULL;
     m_next                  = NULL;
     m_Code                  = NULL;
+    m_pPairedMethod         = NULL;
 }
 
 //
